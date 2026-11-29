@@ -435,8 +435,12 @@ def test_rewrite_marks_event_as_prompt_rewritten():
     assert event.get_extra("angelheart_prompt_rewritten") is True
 
 
-def test_no_rewrite_means_no_marker():
-    """没有可用上下文、根本没重写时，不能留下「已重写」的假标记。"""
+def test_no_context_marks_not_rewritten():
+    """没有可用上下文、根本没重写时，要留 False 而不是什么都不写。
+
+    只写 True 的话，下游没法区分「本插件明确没重写」和「这个版本的插件
+    根本不知道有这回事」，只能退回 angelheart_context 那种旁路判据去猜。
+    """
     import asyncio
     from unittest.mock import MagicMock as _MagicMock
 
@@ -454,4 +458,35 @@ def test_no_rewrite_means_no_marker():
 
     asyncio.run(_run_group_rewrite(fd, event, req, recent_dialogue=[], historical_context=[]))
 
-    assert event.get_extra("angelheart_prompt_rewritten") is None
+    assert event.get_extra("angelheart_prompt_rewritten") is False
+
+
+def test_whitelist_rejected_chat_marks_not_rewritten():
+    """白名单外被 @ 唤醒：本插件处理了这条消息，但不重写 prompt。
+
+    这一轮必须留 False。@ 唤醒会绕过入口白名单检查直达回复流程，
+    如果什么都不写，下游会把 angelheart_context 的存在当成「已重写」，
+    把原生裸正文误判成已带抬头，跳过补发言人。
+    """
+    import asyncio
+
+    from astrbot_plugin_angel_heart.main import AngelHeartPlugin
+
+    plugin = AngelHeartPlugin.__new__(AngelHeartPlugin)
+    # 手搓实例：装饰器 track_runtime_handler 要 _runtime_tasks，桩成直接执行
+    plugin._runtime_tasks = SimpleNamespace(run=lambda _event, fn, **_kw: fn())
+    plugin.config_manager = SimpleNamespace(
+        whitelist_enabled=True,
+        takeover_private_chat_context=True,
+        group_chat_enhancement=True,
+    )
+    plugin._get_plain_chat_id = lambda chat_id: str(chat_id).split(":")[-1]
+    plugin._ensure_whitelist = lambda: {"10000"}
+    plugin.front_desk = SimpleNamespace()
+
+    event = _event("m1")
+    event.unified_msg_origin = "aiocqhttp:GroupMessage:999002"
+
+    asyncio.run(plugin.delegate_prompt_rewriting(event, SimpleNamespace()))
+
+    assert event.get_extra("angelheart_prompt_rewritten") is False

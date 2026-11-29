@@ -51,6 +51,29 @@ from ..core.utils.message_utils import (
 from ..core.angel_heart_status import AngelHeartStatus, StatusChecker
 from ..core.debounce_manager import PROCESS, KILL
 
+# 事件上的 prompt 来源标记，供下游插件（如天使之魂）区分正文是否已带抬头。
+PROMPT_REWRITTEN_KEY = "angelheart_prompt_rewritten"
+
+
+def mark_prompt_rewrite_flag(event: Any, rewritten: bool, chat_id: str = "") -> None:
+    """在事件上留下本轮 prompt 是否被本插件重写过的标记。
+
+    三种状态，下游据此判断来源，不用再去猜旁路上下文：
+
+    - ``True``：prompt 确实由本插件重写，正文每行已自带发言人抬头。
+    - ``False``：本插件参与了这一轮判断，但决定不重写（白名单外、开关关闭、
+      没有可用上下文），正文是原生裸文本。
+    - 不写：这个版本没参与判断（旧版插件没有这个标记），下游只能退回旧判据。
+
+    写 False 这一步是必须的：只写 True 时，下游无法区分「明确没重写」和
+    「这个版本根本不知道有这回事」。
+    """
+    try:
+        if hasattr(event, "set_extra"):
+            event.set_extra(PROMPT_REWRITTEN_KEY, rewritten)
+    except Exception as e:
+        logger.debug(f"AngelHeart[{chat_id}]: 写入重写标记失败: {e}")
+
 
 class FrontDesk:
     """
@@ -2714,10 +2737,12 @@ class FrontDesk:
         conv = self._get_decision_context_for_rewrite(chat_id, event)
         if not conv:
             logger.debug(f"AngelHeart[{chat_id}]: 暂无可用上下文，跳过重构。")
+            mark_prompt_rewrite_flag(event, False, chat_id)
             return
         recent_dialogue, historical_context, _ = conv
         if not recent_dialogue and not historical_context:
             logger.debug(f"AngelHeart[{chat_id}]: 暂无可用上下文，跳过重构。")
+            mark_prompt_rewrite_flag(event, False, chat_id)
             return
 
         context_recent_dialogue, prompt_recent_dialogue = (
@@ -2816,11 +2841,7 @@ class FrontDesk:
         # 明确告诉下游：这一轮的 prompt 由本插件重写过。
         # 别的插件要靠它区分「正文已带抬头」和「原生裸正文」，
         # 而不是去猜 angelheart_context 那种旁路上下文是不是同一个意思。
-        try:
-            if hasattr(event, "set_extra"):
-                event.set_extra("angelheart_prompt_rewritten", True)
-        except Exception as e:
-            logger.debug(f"AngelHeart[{chat_id}]: 写入重写标记失败: {e}")
+        mark_prompt_rewrite_flag(event, True, chat_id)
 
         if not self._is_valid_final_prompt(final_prompt_str):
             logger.warning(

@@ -28,7 +28,7 @@ from astrbot.core.message.components import Plain, At, AtAll, Reply, Poke, Image
 from .core.config_manager import ConfigManager
 from .core.config_migration import run_migration
 from .core.quote_target import parse_prefix_marker, strip_prefix_marker
-from .roles.front_desk import FrontDesk
+from .roles.front_desk import FrontDesk, mark_prompt_rewrite_flag
 from .roles.secretary import Secretary
 from .core.utils import clean_text_for_send
 from .core.utils.message_utils import (
@@ -199,10 +199,13 @@ class AngelHeartPlugin(Star):
         """将 Prompt 重写任务委托给 FrontDesk 处理"""
         chat_id = event.unified_msg_origin
 
-        # 白名单检查：如果启用了白名单，非白名单会话不接管上下文
+        # 白名单检查：如果启用了白名单，非白名单会话不接管上下文。
+        # 注意这里要留 False：本插件参与了判断但决定不重写，正文是原生裸文本，
+        # 只写 True 的话下游分不出「明确没重写」和「旧版没有这个标记」。
         if self.config_manager.whitelist_enabled:
             plain_chat_id = self._get_plain_chat_id(chat_id)
             if plain_chat_id not in self._ensure_whitelist():
+                mark_prompt_rewrite_flag(event, False, chat_id)
                 return
 
         if self._is_private_chat(chat_id):
@@ -210,12 +213,14 @@ class AngelHeartPlugin(Star):
                 logger.debug(
                     f"AngelHeart[{chat_id}]: 私聊上下文接管未启用，跳过请求体重写。"
                 )
+                mark_prompt_rewrite_flag(event, False, chat_id)
                 return
         else:
             if not self.config_manager.group_chat_enhancement:
                 logger.debug(
                     f"AngelHeart[{chat_id}]: 群聊上下文接管未启用，跳过请求体重写。"
                 )
+                mark_prompt_rewrite_flag(event, False, chat_id)
                 return
 
         await self.front_desk.rewrite_prompt_for_llm(
