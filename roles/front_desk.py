@@ -2813,6 +2813,15 @@ class FrontDesk:
         # 6.1 记录本次请求摘要（只进内存环形队列，供 WebUI 排查请求体问题）
         self._record_request_snapshot(chat_id, req)
 
+        # 明确告诉下游：这一轮的 prompt 由本插件重写过。
+        # 别的插件要靠它区分「正文已带抬头」和「原生裸正文」，
+        # 而不是去猜 angelheart_context 那种旁路上下文是不是同一个意思。
+        try:
+            if hasattr(event, "set_extra"):
+                event.set_extra("angelheart_prompt_rewritten", True)
+        except Exception as e:
+            logger.debug(f"AngelHeart[{chat_id}]: 写入重写标记失败: {e}")
+
         if not self._is_valid_final_prompt(final_prompt_str):
             logger.warning(
                 f"AngelHeart[{chat_id}]: 重建后的当前提示词为空，本次仅重建上文，保留原始 req.prompt。"

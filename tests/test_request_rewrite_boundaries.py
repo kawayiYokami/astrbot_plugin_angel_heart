@@ -395,3 +395,63 @@ def test_quote_instruction_absent_when_quote_target_not_managed():
 
     assert FrontDesk.QUOTE_INSTRUCTION not in req.system_prompt
     assert FrontDesk.QUOTE_INSTRUCTION not in req.prompt
+
+
+def test_rewrite_marks_event_as_prompt_rewritten():
+    """重写完 prompt 要在事件上留下明确标记，供下游插件判断来源。
+
+    下游（如天使之魂）需要区分「正文已带抬头」和「原生裸正文」。
+    靠 angelheart_context 那种旁路上下文去推断，是借来的信号；
+    这个标记是专门给的契约。
+    """
+    import asyncio
+    from unittest.mock import MagicMock as _MagicMock
+
+    fd, _ = _front_desk()
+    fd._should_manage_quote_target = _MagicMock(return_value=False)
+
+    req = SimpleNamespace(
+        contexts=[],
+        prompt="",
+        image_urls=[],
+        extra_user_content_parts=[],
+        system_prompt="BASE SYSTEM",
+    )
+    event = _event("m1")
+    recent_dialogue = [
+        {
+            "role": "user",
+            "content": "当前这一条",
+            "sender_name": "甲",
+            "sender_id": "1001",
+            "timestamp": 1.0,
+            "chat_id": "aiocqhttp:GroupMessage:10000",
+            "source_message_id": "m1",
+        },
+    ]
+
+    asyncio.run(_run_group_rewrite(fd, event, req, recent_dialogue, historical_context=[]))
+
+    assert event.get_extra("angelheart_prompt_rewritten") is True
+
+
+def test_no_rewrite_means_no_marker():
+    """没有可用上下文、根本没重写时，不能留下「已重写」的假标记。"""
+    import asyncio
+    from unittest.mock import MagicMock as _MagicMock
+
+    fd, _ = _front_desk()
+    fd._should_manage_quote_target = _MagicMock(return_value=False)
+
+    req = SimpleNamespace(
+        contexts=[],
+        prompt="",
+        image_urls=[],
+        extra_user_content_parts=[],
+        system_prompt="BASE SYSTEM",
+    )
+    event = _event("m1")
+
+    asyncio.run(_run_group_rewrite(fd, event, req, recent_dialogue=[], historical_context=[]))
+
+    assert event.get_extra("angelheart_prompt_rewritten") is None

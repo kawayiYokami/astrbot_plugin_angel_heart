@@ -1,5 +1,11 @@
 # Changelog
 
+## 2.5.2 - 2026-11-29
+
+### Added
+
+- **重写 prompt 后显式留下标记**：`rewrite_prompt_for_llm` 走完会把 `event` 的 `angelheart_prompt_rewritten` 置为 `True`。天使之魂要靠它区分「这一轮正文已带发言人抬头」和「原生链路的裸正文」，之前只能去猜 `angelheart_context` 这个旁路上下文是干什么的——借来的信号，不是契约。`roles/front_desk.py`。
+
 ## 2.5.1 - 2026-11-29
 
 ### Fixed
