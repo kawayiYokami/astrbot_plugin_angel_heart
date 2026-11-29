@@ -319,3 +319,79 @@ def test_group_rewrite_replaces_current_astrbot_image_attachment_path_with_ledge
     assert req.extra_user_content_parts[1].text == "[Image Attachment in quoted message: path /AstrBot/data/temp/quoted.jpg]"
     assert cache_path not in req.prompt
     assert "[图片1]" in req.prompt
+
+
+def test_quote_instruction_goes_to_system_prompt_not_user_prompt():
+    """引用协议必须落在系统提示词里。
+
+    放进 req.prompt 的代价不止是位置难看：上游会把 prompt 写进会话历史，
+    每轮重叠一段说明，历史里越叠越多。
+    """
+    import asyncio
+
+    fd, _ = _front_desk()
+    # 绕过平台与宿主设置，只测拼装位置
+    fd._should_manage_quote_target = MagicMock(return_value=True)
+
+    req = SimpleNamespace(
+        contexts=[],
+        prompt="",
+        image_urls=[],
+        extra_user_content_parts=[],
+        system_prompt="BASE SYSTEM",
+    )
+    event = _event("m1")
+    recent_dialogue = [
+        {
+            "role": "user",
+            "content": "当前这一条",
+            "sender_name": "甲",
+            "sender_id": "1001",
+            "timestamp": 1.0,
+            "chat_id": "aiocqhttp:GroupMessage:10000",
+            "source_message_id": "m1",
+        },
+    ]
+
+    asyncio.run(_run_group_rewrite(fd, event, req, recent_dialogue, historical_context=[]))
+
+    assert FrontDesk.QUOTE_INSTRUCTION in req.system_prompt
+    assert FrontDesk.QUOTE_INSTRUCTION not in req.prompt
+    assert "<引用说明>" not in req.prompt
+    # 原有系统提示词与场景说明都要保留，且引用协议排在它们后面
+    assert req.system_prompt.startswith("BASE SYSTEM")
+    assert req.system_prompt.index(FrontDesk.QUOTE_INSTRUCTION) > req.system_prompt.index(
+        "BASE SYSTEM"
+    )
+
+
+def test_quote_instruction_absent_when_quote_target_not_managed():
+    import asyncio
+
+    fd, _ = _front_desk()
+    fd._should_manage_quote_target = MagicMock(return_value=False)
+
+    req = SimpleNamespace(
+        contexts=[],
+        prompt="",
+        image_urls=[],
+        extra_user_content_parts=[],
+        system_prompt="BASE SYSTEM",
+    )
+    event = _event("m1")
+    recent_dialogue = [
+        {
+            "role": "user",
+            "content": "当前这一条",
+            "sender_name": "甲",
+            "sender_id": "1001",
+            "timestamp": 1.0,
+            "chat_id": "aiocqhttp:GroupMessage:10000",
+            "source_message_id": "m1",
+        },
+    ]
+
+    asyncio.run(_run_group_rewrite(fd, event, req, recent_dialogue, historical_context=[]))
+
+    assert FrontDesk.QUOTE_INSTRUCTION not in req.system_prompt
+    assert FrontDesk.QUOTE_INSTRUCTION not in req.prompt
