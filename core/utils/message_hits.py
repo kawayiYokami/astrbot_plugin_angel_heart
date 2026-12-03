@@ -45,10 +45,16 @@ _WORD_EDGE_LEFT = r"(?<![A-Za-z0-9_])"
 _WORD_EDGE_RIGHT = r"(?![A-Za-z0-9_])"
 
 
+_HEX_DIGITS = frozenset("0123456789abcdefABCDEF")
+
+
 def _is_base64_like(seg: str) -> bool:
-    """同时含大写、小写、数字才算 base64，避免误伤长英文单词。"""
+    """纯十六进制哈希，或同时含大写、小写、数字的 base64 形态，才剥离。"""
     if len(seg) < 20:
         return False
+    # 32/40/64 位纯十六进制：git sha、md5、sha256，含全小写形态
+    if len(seg) in (32, 40, 64) and set(seg) <= _HEX_DIGITS:
+        return True
     return (
         any(c.isupper() for c in seg)
         and any(c.islower() for c in seg)

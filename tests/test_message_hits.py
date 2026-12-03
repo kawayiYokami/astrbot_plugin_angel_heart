@@ -108,11 +108,33 @@ def test_strip_short_base64_like_fragment_is_kept():
 
 def test_strip_hash_codes():
     for length in (32, 40, 64):
-        # 混合大小写 + 数字的十六进制串，归 base64 规则覆盖（已无独立哈希规则）
-        raw = "a1B2" * (length // 4)
+        # 纯小写十六进制：git sha、md5、sha256，全小写也必须剥掉
+        raw = ("a1b2c3d4e5f6a7b8" * 4)[:length]
+        assert len(raw) == length and raw.islower()
         cleaned = strip_non_human_text(f"id {raw} end")
         assert raw not in cleaned
         assert "id" in cleaned and "end" in cleaned
+
+
+def test_strip_git_sha_keeps_surrounding_text():
+    # 40 位纯小写十六进制 commit sha（git 实际长度）
+    sha = "f424b67f54643d07bf3f8f68d2a5b1b5a5d9cc6e"
+    assert len(sha) == 40
+    cleaned = strip_non_human_text(f"fix commit {sha} 里的问题")
+    assert sha not in cleaned
+    assert "里的问题" in cleaned
+
+
+def test_non_hex_40_char_run_not_stripped_by_hex_rule():
+    # 40 位字母数字但含十六进制外字符：十六进制判据不命中
+    lowercase = "g" * 20 + "z" * 20
+    assert len(lowercase) == 40
+    # 全小写无数定大写/数字，base64 形态判据也不剥
+    assert lowercase in strip_non_human_text(f"x {lowercase} y")
+    # 混合大小写 + 数字的 40 位串仍归 base64 形态判据剥离
+    mixed = ("gZ9" * 14)[:40]
+    assert len(mixed) == 40 and mixed.isalnum()
+    assert mixed not in strip_non_human_text(f"x {mixed} y")
 
 
 def test_strip_bracket_placeholders():
