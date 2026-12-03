@@ -8,6 +8,7 @@ from astrbot.api import logger
 
 from .utils.message_hits import (
     extract_plain_body_from_components,
+    match_phrases,
     metadata_has_hit,
     parse_pipe_phrases,
 )
@@ -355,8 +356,7 @@ class StatusChecker:
         if not aliases or not message_content:
             return False
 
-        normalized = message_content.casefold()
-        return any(alias.casefold() in normalized for alias in aliases)
+        return bool(match_phrases(message_content, aliases, casefold=True))
 
     def get_leave_reply_trigger(
         self, chat_id: str, *, message_id: Optional[str] = None

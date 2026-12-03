@@ -6,7 +6,80 @@
 
 from __future__ import annotations
 
+import re
 from typing import Any, Dict, Iterable, List, Sequence
+
+# 补充块由 angel_eye 注入，整块不是人打的字。遇到下列任一标记即视为下一块开始。
+SUPPLEMENT_BLOCK_MARKER = "[消息自带内容补充]"
+KNOWN_BLOCK_MARKERS = (
+    SUPPLEMENT_BLOCK_MARKER,
+    "[引用消息自带内容补充]",
+    "[语音转写（已成功识别）]",
+    "[引用消息正文]",
+    "[引用目标]",
+)
+
+_URL_RE = re.compile(r"https?://\S+")
+_BASE64_RE = re.compile(r"[A-Za-z0-9+/=_-]{20,}")
+_HASH_RE = re.compile(
+    r"(?<![0-9A-Fa-f])(?:[0-9A-Fa-f]{32}|[0-9A-Fa-f]{40}|[0-9A-Fa-f]{64})(?![0-9A-Fa-f])"
+)
+_PLACEHOLDER_RE = re.compile(r"\[[\u4e00-\u9fff]{1,6}\]")
+_SYMBOL_RUN_RE = re.compile(r"[^\w\s]{8,}")
+_WORD_EDGE_LEFT = r"(?<![A-Za-z0-9_])"
+_WORD_EDGE_RIGHT = r"(?![A-Za-z0-9_])"
+
+
+def _strip_supplement_blocks(text: str) -> str:
+    """剥掉 `[消息自带内容补充]` 整块，直到下一个已知块标记或结尾。"""
+    start = text.find(SUPPLEMENT_BLOCK_MARKER)
+    while start != -1:
+        search_from = start + len(SUPPLEMENT_BLOCK_MARKER)
+        end = len(text)
+        for marker in KNOWN_BLOCK_MARKERS:
+            found = text.find(marker, search_from)
+            if found != -1 and found < end:
+                end = found
+        text = text[:start] + " " + text[end:]
+        start = text.find(SUPPLEMENT_BLOCK_MARKER)
+    return text
+
+
+def strip_non_human_text(text: str) -> str:
+    """剥掉不是人打的字：补充块、链接、base64、哈希、占位符、符号串。
+
+    每处剥离替换成单个空格，避免把前后词粘成新词。
+    """
+    if not text:
+        return ""
+    cleaned = _strip_supplement_blocks(text)
+    cleaned = _URL_RE.sub(" ", cleaned)
+    cleaned = _BASE64_RE.sub(" ", cleaned)
+    cleaned = _HASH_RE.sub(" ", cleaned)
+    cleaned = _PLACEHOLDER_RE.sub(" ", cleaned)
+    cleaned = _SYMBOL_RUN_RE.sub(" ", cleaned)
+    return cleaned
+
+
+def _is_word_edge(char: str) -> bool:
+    """ASCII 字母 / 数字 / 下划线才需要查词边界；中文边缘不查。"""
+    return char.isascii() and (char.isalnum() or char == "_")
+
+
+def phrase_hit(haystack: str, phrase: str, *, casefold: bool = False) -> bool:
+    """带词边界的短语命中判定，只检查短语自身首尾字符的边缘。"""
+    if not haystack or not phrase:
+        return False
+    needle = phrase.casefold() if casefold else phrase
+    target = haystack.casefold() if casefold else haystack
+    if not needle:
+        return False
+    pattern = re.escape(needle)
+    if _is_word_edge(needle[0]):
+        pattern = _WORD_EDGE_LEFT + pattern
+    if _is_word_edge(needle[-1]):
+        pattern = pattern + _WORD_EDGE_RIGHT
+    return re.search(pattern, target) is not None
 
 
 def parse_pipe_phrases(raw: Any) -> List[str]:
@@ -50,24 +123,33 @@ def extract_plain_body_from_components(components: Sequence[Any] | None) -> str:
             continue
         # 只认 Plain；Reply 虽也可能带 text，但那是引用正文，必须排除
         if cls_name == "Plain" or (
-            "Plain" in cls_name and "Reply" not in cls_name and not hasattr(component, "message_str")
+            "Plain" in cls_name
+            and "Reply" not in cls_name
+            and not hasattr(component, "message_str")
         ):
             parts.append(text)
     return "".join(parts).strip()
 
 
-def match_phrases(body_text: str, phrases: Sequence[str], *, casefold: bool = False) -> List[str]:
-    """返回正文中命中的短语列表；同一短语只记一次。"""
+def match_phrases(
+    body_text: str, phrases: Sequence[str], *, casefold: bool = False
+) -> List[str]:
+    """返回正文中命中的短语列表；同一短语只记一次。
+
+    先剥掉非人打的字，再对每个短语做带词边界的判定。
+    """
     if not body_text or not phrases:
         return []
-    haystack = body_text.casefold() if casefold else body_text
+    cleaned = strip_non_human_text(body_text)
+    if not cleaned:
+        return []
     hits: List[str] = []
     seen = set()
     for phrase in phrases:
         needle = phrase.casefold() if casefold else phrase
         if not needle or needle in seen:
             continue
-        if needle in haystack:
+        if phrase_hit(cleaned, phrase, casefold=casefold):
             seen.add(needle)
             hits.append(phrase)
     return hits
