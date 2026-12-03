@@ -7,6 +7,7 @@
 from __future__ import annotations
 
 import re
+from functools import lru_cache
 from typing import Any, Dict, Iterable, List, Sequence
 
 # 补充块由 angel_eye 注入，整块不是人打的字。遇到下列任一标记即视为下一块开始。
@@ -19,15 +20,53 @@ KNOWN_BLOCK_MARKERS = (
     "[引用目标]",
 )
 
-_URL_RE = re.compile(r"https?://\S+")
-_BASE64_RE = re.compile(r"[A-Za-z0-9+/=_-]{20,}")
-_HASH_RE = re.compile(
-    r"(?<![0-9A-Fa-f])(?:[0-9A-Fa-f]{32}|[0-9A-Fa-f]{40}|[0-9A-Fa-f]{64})(?![0-9A-Fa-f])"
+# URL 只吃 ASCII 可打印字符，避免把紧邻链接的中文/emoji 一起吞掉。
+_URL_RE = re.compile(r"https?://[A-Za-z0-9\-._~:/?#\[\]@!$&'()*+,;=%]+")
+# 十六进制哈希（32/40/64 位）已被 base64 规则整段覆盖，不要再加独立规则。
+_BASE64_RE = re.compile(r"[A-Za-z0-9+/=]{20,}")
+# 只剥 QQ/NapCat 真正会注入的占位符；人类手打的 [称呼] 必须保留。
+_PLACEHOLDER_TOKENS = frozenset(
+    {
+        "[图片]",
+        "[表情]",
+        "[动画表情]",
+        "[文件]",
+        "[语音]",
+        "[视频]",
+        "[链接]",
+        "[卡片消息]",
+        "[回复]",
+        "[引用]",
+    }
 )
-_PLACEHOLDER_RE = re.compile(r"\[[\u4e00-\u9fff]{1,6}\]")
+_BRACKET_SEGMENT_RE = re.compile(r"\[[^\]]{1,10}\]")
 _SYMBOL_RUN_RE = re.compile(r"[^\w\s]{8,}")
 _WORD_EDGE_LEFT = r"(?<![A-Za-z0-9_])"
 _WORD_EDGE_RIGHT = r"(?![A-Za-z0-9_])"
+
+
+def _is_base64_like(seg: str) -> bool:
+    """同时含大写、小写、数字才算 base64，避免误伤长英文单词。"""
+    if len(seg) < 20:
+        return False
+    return (
+        any(c.isupper() for c in seg)
+        and any(c.islower() for c in seg)
+        and any(c.isdigit() for c in seg)
+    )
+
+
+def _replace_base64(match: re.Match[str]) -> str:
+    seg = match.group(0)
+    return " " if _is_base64_like(seg) else seg
+
+
+def _strip_placeholder_segments(text: str) -> str:
+    """只把白名单内的 [图片] 等占位符替换成空格，其余方括号原样保留。"""
+    return _BRACKET_SEGMENT_RE.sub(
+        lambda match: " " if match.group(0) in _PLACEHOLDER_TOKENS else match.group(0),
+        text,
+    )
 
 
 def _strip_supplement_blocks(text: str) -> str:
@@ -45,18 +84,19 @@ def _strip_supplement_blocks(text: str) -> str:
     return text
 
 
+@lru_cache(maxsize=256)
 def strip_non_human_text(text: str) -> str:
-    """剥掉不是人打的字：补充块、链接、base64、哈希、占位符、符号串。
+    """剥掉不是人打的字：补充块、链接、base64、占位符、符号串。
 
     每处剥离替换成单个空格，避免把前后词粘成新词。
+    同一份正文会被 alias / focus / 唤醒词各自调用一次，这里缓存结果。
     """
     if not text:
         return ""
     cleaned = _strip_supplement_blocks(text)
     cleaned = _URL_RE.sub(" ", cleaned)
-    cleaned = _BASE64_RE.sub(" ", cleaned)
-    cleaned = _HASH_RE.sub(" ", cleaned)
-    cleaned = _PLACEHOLDER_RE.sub(" ", cleaned)
+    cleaned = _BASE64_RE.sub(_replace_base64, cleaned)
+    cleaned = _strip_placeholder_segments(cleaned)
     cleaned = _SYMBOL_RUN_RE.sub(" ", cleaned)
     return cleaned
 

@@ -31,7 +31,9 @@ def test_ai_not_hit_inside_short_base64_fragment():
 
 def test_ai_not_hit_inside_long_base64_run():
     # AI 两侧恰好是 + / 边界符，只有清洗掉整段 base64 才能挡住
-    assert match_phrases("fileid=AAAA+AI/BBBBBBBBBBBBBBBB", ["AI"], casefold=True) == []
+    assert (
+        match_phrases("fileid=AAAA+AI/BBBBBBBBBBBBBBBB7x", ["AI"], casefold=True) == []
+    )
 
 
 def test_ai_not_hit_inside_url():
@@ -93,7 +95,7 @@ def test_strip_url():
 
 
 def test_strip_long_base64():
-    raw = "AAAA+AI/BBBBBBBBBBBBBBBB"
+    raw = "AAAA+AI/BBBBBBBBBBBBBBBB7x"
     cleaned = strip_non_human_text(f"x {raw} y")
     assert raw not in cleaned
     assert "x" in cleaned and "y" in cleaned
@@ -106,7 +108,8 @@ def test_strip_short_base64_like_fragment_is_kept():
 
 def test_strip_hash_codes():
     for length in (32, 40, 64):
-        raw = "a1" * (length // 2)
+        # 混合大小写 + 数字的十六进制串，归 base64 规则覆盖（已无独立哈希规则）
+        raw = "a1B2" * (length // 4)
         cleaned = strip_non_human_text(f"id {raw} end")
         assert raw not in cleaned
         assert "id" in cleaned and "end" in cleaned
@@ -148,3 +151,64 @@ def test_phrase_hit_does_not_depend_on_backslash_b():
 def test_phrase_hit_casefold():
     assert phrase_hit("AI 在吗", "ai", casefold=True) is True
     assert phrase_hit("wait 一下", "AI", casefold=True) is False
+
+
+# ---------------------------------------------------------------------------
+# issue #103 回归：URL 吞中文 / 占位符吞称呼 / 长标识符 / 唤醒词端到端
+# ---------------------------------------------------------------------------
+
+
+def test_url_does_not_swallow_adjacent_chinese():
+    # 链接后紧挨着中文：只剥链接，中文保留，点名仍命中
+    assert match_phrases("看看https://a.cn/x助手说的", ["助手"]) == ["助手"]
+
+
+def test_human_bracket_alias_still_hits():
+    assert match_phrases("[助手]在吗", ["助手"]) == ["助手"]
+
+
+def test_human_bracket_alias_with_multi_char_name_hits():
+    assert match_phrases("[阿米娅]在吗", ["阿米娅"]) == ["阿米娅"]
+
+
+def test_whitelisted_placeholder_stripped_but_text_kept():
+    assert "图片" not in strip_non_human_text("[图片]")
+    cleaned = strip_non_human_text("[图片]在吗")
+    assert "图片" not in cleaned
+    assert "在吗" in cleaned
+
+
+def test_long_snake_case_identifier_not_stripped():
+    text = "astrbot_plugin_angel_heart 是什么"
+    cleaned = strip_non_human_text(text)
+    assert "astrbot_plugin_angel_heart" in cleaned
+    assert "是什么" in cleaned
+    # 旁挂一个真正的 focus 词仍能命中
+    assert match_phrases(text + " 助手", ["助手"]) == ["助手"]
+
+
+def test_long_lowercase_word_not_stripped():
+    assert "internationalization" in strip_non_human_text("internationalization")
+
+
+def test_detect_wake_word_end_to_end():
+    from types import SimpleNamespace
+
+    from astrbot_plugin_angel_heart.core.angel_heart_status import StatusChecker
+
+    chat_config = SimpleNamespace(
+        enter_on_mention_only=True,
+        force_reply_when_summoned=False,
+        alias="AI",
+    )
+    config_manager = SimpleNamespace(for_chat=lambda chat_id: chat_config)
+    checker = StatusChecker(config_manager, SimpleNamespace())
+
+    assert checker._detect_wake_word("email 发你了", "chat") is False
+    assert checker._detect_wake_word("AI 你看", "chat") is True
+
+
+def test_alias_survives_symbol_run_stripping():
+    text = "++++++++ 助手 ++++++++"
+    assert "助手" in strip_non_human_text(text)
+    assert match_phrases(text, ["助手"]) == ["助手"]
