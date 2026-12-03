@@ -185,6 +185,28 @@ def test_url_does_not_swallow_adjacent_chinese():
     assert match_phrases("看看https://a.cn/x助手说的", ["助手"]) == ["助手"]
 
 
+def test_url_with_chinese_path_fully_stripped():
+    # 中文在链接路径中间、末尾回到 ASCII：整段链接连同中文一起剥掉
+    text = "看看这个 https://a.cn/x鲸鱼/1.jpg 拍的"
+    cleaned = strip_non_human_text(text)
+    assert "鲸鱼" not in cleaned
+    assert match_phrases(text, ["鲸鱼"]) == []
+    assert "拍的" in cleaned
+
+
+def test_url_ending_with_chinese_path_fully_stripped():
+    # 链接尾部是中文路径（前面紧跟 "/"）：属于 URL 本身，整段剥
+    cleaned = strip_non_human_text("见 https://a.cn/中文路径")
+    assert "中文" not in cleaned
+
+
+def test_url_with_emoji_tail():
+    # emoji 属于非 ASCII 尾巴，连同紧随的中文一起回退到正文，链接本身剥净
+    cleaned = strip_non_human_text("看图https://a.cn/x.png😀好笑")
+    assert "https" not in cleaned and "a.cn" not in cleaned
+    assert "好笑" in cleaned
+
+
 def test_human_bracket_alias_still_hits():
     assert match_phrases("[助手]在吗", ["助手"]) == ["助手"]
 

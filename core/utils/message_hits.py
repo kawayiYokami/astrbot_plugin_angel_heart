@@ -20,8 +20,8 @@ KNOWN_BLOCK_MARKERS = (
     "[引用目标]",
 )
 
-# URL 只吃 ASCII 可打印字符，避免把紧邻链接的中文/emoji 一起吞掉。
-_URL_RE = re.compile(r"https?://[A-Za-z0-9\-._~:/?#\[\]@!$&'()*+,;=%]+")
+# 先抓整个非空白 token，再由 _trim_url 按尾部形态决定回退多少。
+_URL_RE = re.compile(r"https?://\S+")
 # 十六进制哈希（32/40/64 位）已被 base64 规则整段覆盖，不要再加独立规则。
 _BASE64_RE = re.compile(r"[A-Za-z0-9+/=]{20,}")
 # 只剥 QQ/NapCat 真正会注入的占位符；人类手打的 [称呼] 必须保留。
@@ -67,6 +67,19 @@ def _replace_base64(match: re.Match[str]) -> str:
     return " " if _is_base64_like(seg) else seg
 
 
+def _trim_url(match: re.Match[str]) -> str:
+    """剥掉整个 URL token，尾部紧贴正文的非 ASCII 字符还给文本。"""
+    token = match.group(0)
+    i = len(token)
+    while i > 0 and not token[i - 1].isascii():
+        i -= 1
+    if i == 0 or i == len(token):
+        return " "
+    if token[i - 1] in "/._-?&=#":
+        return " "
+    return " " + token[i:] + " "
+
+
 def _strip_placeholder_segments(text: str) -> str:
     """只把白名单内的 [图片] 等占位符替换成空格，其余方括号原样保留。"""
     return _BRACKET_SEGMENT_RE.sub(
@@ -100,7 +113,7 @@ def strip_non_human_text(text: str) -> str:
     if not text:
         return ""
     cleaned = _strip_supplement_blocks(text)
-    cleaned = _URL_RE.sub(" ", cleaned)
+    cleaned = _URL_RE.sub(_trim_url, cleaned)
     cleaned = _BASE64_RE.sub(_replace_base64, cleaned)
     cleaned = _strip_placeholder_segments(cleaned)
     cleaned = _SYMBOL_RUN_RE.sub(" ", cleaned)
