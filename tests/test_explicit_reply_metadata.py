@@ -283,7 +283,8 @@ def test_reply_targets_follow_retained_messages_only(ledger):
     assert "201" not in {m["source_message_id"] for m in retained}
 
 
-def test_assistant_reference_target_has_id_and_body_without_native_payload_changes():
+def test_assistant_history_keeps_raw_body_without_any_message_id():
+    """助理的历史原文不注入消息 ID；同一份内容换成 user 仍照常带编号。"""
     from astrbot_plugin_angel_heart.core.utils.xml_formatter import (
         format_message_to_text,
     )
@@ -293,19 +294,28 @@ def test_assistant_reference_target_has_id_and_body_without_native_payload_chang
         "source_message_id": "100",
         "content": "synthetic answer",
     }
-    assert "[本消息 ID: 100]" in format_message_to_text(source)
-    assert "synthetic answer" in format_message_to_text(source)
+    rendered = format_message_to_text(source)
+    assert "[本消息 ID: 100]" not in rendered
+    assert "synthetic answer" in rendered
+
     result = MessageProcessor("机器人").process_message(source)
     assert result["role"] == "assistant"
-    assert "[本消息 ID: 100]" in result["content"]
-    assert result["content"].endswith("synthetic answer")
+    assert result["content"] == "synthetic answer"
+
     parts = [
         {"type": "think", "think": "synthetic reasoning"},
         {"type": "text", "text": "synthetic answer"},
     ]
     result = MessageProcessor("机器人").process_message({**source, "content": parts})
-    assert result["content"][1:] == parts
+    assert result["content"] == parts
     assert source["content"] == "synthetic answer"
+
+    # 别人的消息照常带编号：引用别人的话才是编号存在的理由。
+    peer = {**source, "role": "user", "sender_name": "群友"}
+    assert "[本消息 ID: 100]" in format_message_to_text(peer)
+    assert "[本消息 ID: 100]" in str(
+        MessageProcessor("机器人").process_message(peer)["content"]
+    )
 
 
 @pytest.mark.parametrize(

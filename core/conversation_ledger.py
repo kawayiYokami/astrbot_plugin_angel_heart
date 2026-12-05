@@ -722,7 +722,11 @@ class ConversationLedger:
             if not text and self._is_tool_message(msg):
                 text = "[tool]"
             if text:
-                reference_text = format_reply_metadata(msg)
+                reference_text = (
+                    ""
+                    if msg.get("role") == "assistant"
+                    else format_reply_metadata(msg)
+                )
                 if reference_text:
                     lines.append(f"- {name}: {reference_text}\n{text[:300]}")
                 else:
@@ -1657,7 +1661,8 @@ class ConversationLedger:
             ):
                 total += self._count_tokens_in_text(value)
 
-        total += self._count_tokens_in_text(format_reply_metadata(msg))
+        if msg.get("role") != "assistant":
+            total += self._count_tokens_in_text(format_reply_metadata(msg))
 
         return total
 
@@ -1704,7 +1709,10 @@ class ConversationLedger:
                     ] and isinstance(value, str):
                         total_tokens += self._count_tokens_in_text(value)
 
-                total_tokens += self._count_tokens_in_text(format_reply_metadata(msg))
+                if msg.get("role") != "assistant":
+                    total_tokens += self._count_tokens_in_text(
+                        format_reply_metadata(msg)
+                    )
 
             logger.info(
                 f"AngelHeart[{chat_id}]: 上下文Token测算完成，"

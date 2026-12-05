@@ -116,7 +116,9 @@ def format_message_to_text(
         )
 
     formatted_body = ""
-    if role in ("user", "assistant") and msg.get("sender_name") != "tool_result":
+    # 只有别人的消息需要编号：助理自己说过的话不需要被引用，注进去只会让它
+    # 把 [本消息 ID: …] 当成回复格式去模仿。
+    if role == "user" and msg.get("sender_name") != "tool_result":
         reference_text = format_reply_metadata(msg)
         if reference_text:
             text_content = (
