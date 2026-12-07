@@ -1649,6 +1649,7 @@ class TestSecretaryDispatchCompletion:
 
     @pytest.mark.asyncio
     async def test_no_reply_only_releases_dispatch(self):
+        from astrbot_plugin_angel_heart.core.work_ledger import WorkLedger
         from astrbot_plugin_angel_heart.roles.front_desk import FrontDesk
 
         config = make_config()
@@ -1670,6 +1671,13 @@ class TestSecretaryDispatchCompletion:
         )
         event = DummyEvent("no-reply", chat_id="GroupMessage:1")
         event.set_extra("angelheart_secretary_dispatch_id", "dispatch-1")
+        work_ledger = angel.work_ledger = WorkLedger()
+        work_ledger.start_work(
+            chat_id=event.unified_msg_origin,
+            work_id="no-reply",
+            trigger_message_id="no-reply",
+            trigger_summary="synthetic input declined by secretary",
+        )
 
         await fd._call_secretary_and_execute(event, event.unified_msg_origin)
 
@@ -1680,6 +1688,9 @@ class TestSecretaryDispatchCompletion:
             reason="no_reply",
         )
         assert event.is_stopped()
+        assert not work_ledger.get_active_works(event.unified_msg_origin)
+        assert "继续观察" in work_ledger.format_for_secretary(event.unified_msg_origin)
+        assert "继续观察" not in work_ledger.format_for_assistant(event.unified_msg_origin)
 
     @pytest.mark.asyncio
     async def test_reply_handoff_releases_dispatch_before_assistant_runs(self):
@@ -1728,6 +1739,7 @@ class TestSecretaryDispatchCompletion:
     @pytest.mark.asyncio
     async def test_secretary_error_lets_assistant_handle(self):
         """秘书链路异常时放行事件，让主脑无脑处理，而不是 stop 导致不回复。"""
+        from astrbot_plugin_angel_heart.core.work_ledger import WorkLedger
         from astrbot_plugin_angel_heart.roles.front_desk import FrontDesk
 
         angel = MagicMock()
@@ -1741,6 +1753,13 @@ class TestSecretaryDispatchCompletion:
         )
         event = DummyEvent("secretary-error", chat_id="GroupMessage:1")
         event.set_extra("angelheart_secretary_dispatch_id", "dispatch-error")
+        work_ledger = angel.work_ledger = WorkLedger()
+        work_ledger.start_work(
+            chat_id=event.unified_msg_origin,
+            work_id="secretary-error",
+            trigger_message_id="secretary-error",
+            trigger_summary="synthetic input with secretary error",
+        )
 
         await fd._call_secretary_and_execute(event, event.unified_msg_origin)
 
@@ -1753,6 +1772,13 @@ class TestSecretaryDispatchCompletion:
             cooldown_seconds=0.0,
             reason="secretary_error",
         )
+        assert not work_ledger.get_active_works(event.unified_msg_origin)
+        assert "秘书处理异常" in work_ledger.format_for_secretary(event.unified_msg_origin)
+        assert "秘书处理异常" not in work_ledger.format_for_assistant(event.unified_msg_origin)
+        work_ledger.complete_work(
+            event.unified_msg_origin, "secretary-error", result_summary="已回复"
+        )
+        assert "已回复" in work_ledger.format_for_assistant(event.unified_msg_origin)
 
 
 class TestFrontDeskPrivateAndGroupRouting:
