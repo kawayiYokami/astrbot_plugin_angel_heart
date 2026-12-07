@@ -25,6 +25,11 @@ from astrbot.core.star.filter.command_group import CommandGroupFilter
 from astrbot.api import logger
 from astrbot.core.message.components import Plain, At, AtAll, Reply, Poke, Image
 
+try:
+    from astrbot.core.platform.agent_wakeup_event import AgentWakeupEvent
+except ImportError:  # AstrBot versions predating native wakeups.
+    AgentWakeupEvent = None
+
 from .core.config_manager import ConfigManager
 from .core.config_migration import run_migration
 from .core.quote_target import parse_prefix_marker, strip_prefix_marker
@@ -44,6 +49,16 @@ from .core.font_manager import ensure_fonts, shutdown_fonts
 
 # 在框架加载 schema 之前执行配置迁移
 run_migration()
+
+
+def _is_native_onebot_cron_wakeup(event: AstrMessageEvent) -> bool:
+    """Recognize native cron events for the OneBot target mapping below."""
+    return (
+        AgentWakeupEvent is not None
+        and isinstance(event, AgentWakeupEvent)
+        and event.source == "cron"
+        and event.get_platform_name() == "aiocqhttp"
+    )
 
 
 def _plugin_version() -> str:
@@ -151,6 +166,15 @@ class AngelHeartPlugin(Star):
     ) -> None:
         """智能回复员 - 事件入口：处理缓存或在唤醒时清空缓存"""
 
+        if _is_native_onebot_cron_wakeup(event):
+            chat_id = event.unified_msg_origin
+            if (
+                self.angel_context.silenced_until.get(chat_id, 0) > time.time()
+                or self._is_cron_target_group_blocked(event)
+            ):
+                event.stop_event()
+            return
+
         # 使用 _should_process 方法来判断是否需要处理此消息
         if not self._should_process(event):
             # 如果 _should_process 返回 False，直接返回，不进行任何处理
@@ -158,6 +182,16 @@ class AngelHeartPlugin(Star):
 
         # 如果是需要处理的消息，则委托给前台缓存
         await self.front_desk.handle_event(event)
+
+    def _is_cron_target_group_blocked(self, event: AstrMessageEvent) -> bool:
+        """Use the target group when a native wakeup has no message group ID."""
+        if event.get_message_type().value != "GroupMessage" or event.get_group_id():
+            return False
+        # OneBot delivers isolated group sessions to the group suffix.
+        target_id = event.get_session_id().strip().rsplit("_", 1)[-1]
+        config = self.context.get_config(umo=event.unified_msg_origin)
+        blacklist = config.get("platform_settings", {}).get("id_blacklist") or ()
+        return bool(target_id) and any(target_id == str(item).strip() for item in blacklist)
 
     @filter.on_llm_request(priority=0)
     @track_runtime_handler
@@ -198,6 +232,9 @@ class AngelHeartPlugin(Star):
     ):
         """将 Prompt 重写任务委托给 FrontDesk 处理"""
         chat_id = event.unified_msg_origin
+        if _is_native_onebot_cron_wakeup(event):
+            mark_prompt_rewrite_flag(event, False, chat_id)
+            return
 
         # 白名单检查：如果启用了白名单，非白名单会话不接管上下文。
         # 注意这里要留 False：本插件参与了判断但决定不重写，正文是原生裸文本，
