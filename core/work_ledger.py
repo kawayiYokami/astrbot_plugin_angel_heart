@@ -15,7 +15,7 @@ from __future__ import annotations
 
 import threading
 import time
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from typing import Callable, Dict, List, Optional
 
 from astrbot.api import logger
@@ -32,6 +32,7 @@ class WorkItem:
     started_at: float = field(default_factory=time.time)
     ended_at: float = 0.0
     kind: str = ""  # assistant / secretary / private 等
+    assistant_visible: bool = True
 
     def to_dict(self) -> Dict:
         return {
@@ -133,6 +134,7 @@ class WorkLedger:
         *,
         status: str = "done",
         result_summary: str = "",
+        assistant_visible: bool = True,
     ) -> Optional[WorkItem]:
         chat_id = str(chat_id or "")
         work_id = str(work_id or "")
@@ -143,6 +145,7 @@ class WorkLedger:
                 return None
             item.status = status if status in ("done", "failed", "running") else "done"
             item.result_summary = (result_summary or "").strip()
+            item.assistant_visible = assistant_visible
             item.ended_at = self._time()
             self._trim(chat_id)
         return item
@@ -213,11 +216,13 @@ class WorkLedger:
 
     def format_for_assistant(self, chat_id: str, current_work_id: str = "") -> str:
         """为主脑构建当前工作之外的临时账本提醒。"""
-        other_works = [
-            work
-            for work in self.get_recent_works(chat_id)
-            if not current_work_id or work.work_id != current_work_id
-        ]
+        with self._lock:
+            other_works = [
+                replace(work)
+                for work in self.get_recent_works(chat_id)
+                if work.assistant_visible
+                and (not current_work_id or work.work_id != current_work_id)
+            ]
         if not other_works:
             return "工作账本：当前没有其他已登记工作。"
 

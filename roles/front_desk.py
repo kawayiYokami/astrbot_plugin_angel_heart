@@ -1045,6 +1045,7 @@ class FrontDesk:
                     work_id,
                     status="done",
                     result_summary=f"不回复：{reason}",
+                    assistant_visible=False,
                 )
             except Exception:
                 pass
@@ -1074,6 +1075,7 @@ class FrontDesk:
                     message_id,
                     status="failed",
                     result_summary="秘书处理异常",
+                    assistant_visible=False,
                 )
             except Exception:
                 pass
