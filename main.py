@@ -113,7 +113,7 @@ class AngelHeartPlugin(Star):
         # -- 创建 AngelHeartContext 全局上下文（包含 ConversationLedger）--
         self.angel_context = AngelHeartContext(self.config_manager, self.context, plugin_data_dir)
         self.context.add_llm_tools(
-            AngelDescribeImageTool(
+            AngelViewGroupChatImageTool(
                 conversation_ledger=self.angel_context.conversation_ledger,
                 config_manager=self.config_manager,
                 astr_context=self.context,
