@@ -1,0 +1,178 @@
+"""历史图片：最近七条群友消息保留本体并由插件转成 data URI，更早的只留路径。
+
+要守住的几件事：
+- 七条之内的图必须以 data URI 进上下文，不能把本地路径交给上游
+  （Anthropic 适配器会丢掉，OpenAI 兼容接口会 400 并把坏块留在会话里）。
+- 七条之外的图不带本体，只留 [Image Ref n] 路径行。
+- 服务商不认的格式（BMP 等）要先转成 png / jpeg / webp / gif。
+- 读不出的图直接拿掉，不能留下一个坏的 image_url。
+- 历史图片留在原消息里，不再挂到当前这一轮的附件上。
+"""
+
+from __future__ import annotations
+
+import asyncio
+import base64
+from types import SimpleNamespace
+from unittest.mock import MagicMock
+
+from PIL import Image
+
+from astrbot_plugin_angel_heart.core.utils.image_inline import read_image_as_data_url
+from astrbot_plugin_angel_heart.core.work_ledger import WorkLedger
+from astrbot_plugin_angel_heart.roles import front_desk as front_desk_module
+from astrbot_plugin_angel_heart.roles.front_desk import FrontDesk
+
+CHAT_ID = "aiocqhttp:GroupMessage:10000"
+
+
+def _write_image(tmp_path, name: str, fmt: str) -> str:
+    path = tmp_path / name
+    Image.new("RGB", (4, 4), (200, 30, 30)).save(path, format=fmt)
+    return str(path)
+
+
+def test_read_image_as_data_url_keeps_accepted_formats_and_converts_the_rest(tmp_path):
+    png = _write_image(tmp_path, "a.png", "PNG")
+    bmp = _write_image(tmp_path, "a.bmp", "BMP")
+
+    png_url = read_image_as_data_url(png)
+    bmp_url = read_image_as_data_url(bmp)
+    bmp_data_uri = "data:image/bmp;base64," + base64.b64encode(
+        (tmp_path / "a.bmp").read_bytes()
+    ).decode("ascii")
+
+    assert png_url.startswith("data:image/png;base64,")
+    # BMP 读得出来，但服务商不认，要转成 webp
+    assert bmp_url.startswith("data:image/webp;base64,")
+    assert read_image_as_data_url(bmp_data_uri).startswith("data:image/webp;base64,")
+    # 文件已被清理、远程链接、不是图片：一律给空串，由调用方拿掉
+    assert read_image_as_data_url(str(tmp_path / "gone.png")) == ""
+    assert read_image_as_data_url("https://example.com/a.png") == ""
+    (tmp_path / "not-image.png").write_bytes(b"plain text")
+    assert read_image_as_data_url(str(tmp_path / "not-image.png")) == ""
+
+
+def _front_desk() -> FrontDesk:
+    config = MagicMock()
+    config.for_chat.return_value = config
+    config.alias = "fairy"
+    config.image_caption_provider_id = ""
+    config.focus_instructions = ""
+    config.normal_reply_max_chars = 20
+    config.focus_reply_max_chars = 200
+    angel = MagicMock()
+    angel.work_ledger = WorkLedger()
+    angel.astr_context = MagicMock()
+    fd = FrontDesk(config, angel)
+    fd._provider_supports_images = MagicMock(return_value=True)
+    fd.filter_images_for_provider = MagicMock(
+        side_effect=lambda _chat_id, contexts: contexts
+    )
+    return fd
+
+
+def _event(message_id: str):
+    class E:
+        unified_msg_origin = CHAT_ID
+        message_str = ""
+        message_obj = SimpleNamespace(message_id=message_id)
+
+        def __init__(self):
+            self._extras = {}
+
+        def get_extra(self, key, default=None):
+            return self._extras.get(key, default)
+
+        def set_extra(self, key, value):
+            self._extras[key] = value
+
+    return E()
+
+
+def _user(message_id: str, ts: float, text: str, image: str | None = None) -> dict:
+    content = [{"type": "text", "text": text}]
+    if image:
+        content.append(
+            {"type": "image_url", "image_url": {"url": image}, "cache_path": image}
+        )
+    return {
+        "role": "user",
+        "content": content,
+        "sender_name": "小明",
+        "sender_id": "1001",
+        "timestamp": ts,
+        "chat_id": CHAT_ID,
+        "source_message_id": message_id,
+    }
+
+
+def _context_for(req, text: str) -> dict:
+    return next(
+        message
+        for message in req.contexts
+        if isinstance(message.get("content"), list)
+        and any(text in part.get("text", "") for part in message["content"])
+    )
+
+
+def _image_urls(message: dict) -> list[str]:
+    return [
+        part["image_url"]["url"]
+        for part in message["content"]
+        if part.get("type") == "image_url"
+    ]
+
+
+def test_only_recent_seven_user_messages_keep_images_as_data_uri(tmp_path, monkeypatch):
+    monkeypatch.setattr(front_desk_module, "RECENT_IMAGE_MESSAGE_LIMIT", 3)
+    old = _write_image(tmp_path, "old.png", "PNG")
+    recent_png = _write_image(tmp_path, "recent.png", "PNG")
+    recent_bmp = _write_image(tmp_path, "recent.bmp", "BMP")
+    missing = str(tmp_path / "cleaned-up.png")
+    recent_dialogue = [
+        _user("m1", 1.0, "老图", old),  # 往前第 4 条群友消息，超出上限
+        _user("m2", 2.0, "获奖名单", recent_png),
+        {
+            "role": "assistant",
+            "content": "助理的话不占名额",
+            "timestamp": 2.5,
+            "chat_id": CHAT_ID,
+            "source_message_id": "m2a",
+        },
+        _user("m3", 3.0, "位图", recent_bmp),
+        _user("m4", 4.0, "缓存被清掉的图", missing),
+        _user("m5", 5.0, "@fairy"),
+    ]
+    fd = _front_desk()
+    event = _event("m5")
+    event.set_extra(
+        "angelheart_decision_context",
+        {"recent_dialogue": recent_dialogue, "historical_context": [], "boundary_ts": 5.0},
+    )
+    req = SimpleNamespace(
+        contexts=[], prompt="", image_urls=[], extra_user_content_parts=[], system_prompt=""
+    )
+
+    asyncio.run(fd.rewrite_prompt_for_llm(CHAT_ID, event, req))
+
+    old_message = _context_for(req, "老图")
+    assert _image_urls(old_message) == []
+    assert any(f"[Image Ref 1] {old}" in part.get("text", "") for part in old_message["content"])
+
+    [recent_png_url] = _image_urls(_context_for(req, "获奖名单"))
+    assert recent_png_url.startswith("data:image/png;base64,")
+    [recent_bmp_url] = _image_urls(_context_for(req, "位图"))
+    assert recent_bmp_url.startswith("data:image/webp;base64,")
+    # 读不出的图拿掉，不留坏块；路径行还在
+    assert _image_urls(_context_for(req, "缓存被清掉的图")) == []
+
+    # 上下文里不再有任何本地路径形式的图片块
+    assert all(
+        url.startswith("data:")
+        for message in req.contexts
+        if isinstance(message.get("content"), list)
+        for url in _image_urls(message)
+    )
+    # 历史图片留在原消息里，不挂到当前这一轮
+    assert req.extra_user_content_parts == []

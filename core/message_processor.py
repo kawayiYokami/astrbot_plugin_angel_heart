@@ -39,12 +39,16 @@ class MessageProcessor:
     def __init__(self, alias: str):
         self.alias = alias
 
-    def process_message(self, msg: Dict[str, Any]) -> Dict[str, Any]:
+    def process_message(
+        self, msg: Dict[str, Any], keep_image_body: bool = True
+    ) -> Dict[str, Any]:
         """
         处理单条消息，将 ConversationLedger 内部格式转换为上游 context 消息
 
         Args:
             msg: ConversationLedger 中的原始消息字典，包含 role, content, timestamp, image_caption 等字段
+            keep_image_body: 是否保留图片本体。为 False 时只留 ``[Image Ref n]``
+                路径行，图片块不进 content；哪些消息保留由请求重建决定。
 
         Returns:
             处理后的消息字典，标准化为上游 Provider 可接受的格式：
@@ -59,7 +63,7 @@ class MessageProcessor:
             return self._handle_tool_result(msg)
 
         # 处理普通消息
-        return self._handle_regular_message(msg)
+        return self._handle_regular_message(msg, keep_image_body)
 
     def _is_tool_call(self, msg: Dict[str, Any]) -> bool:
         """判断是否为工具调用消息"""
@@ -82,7 +86,9 @@ class MessageProcessor:
         """处理工具结果消息（通常已经是字典，直接返回）"""
         return msg.copy()
 
-    def _handle_regular_message(self, msg: Dict[str, Any]) -> Dict[str, Any]:
+    def _handle_regular_message(
+        self, msg: Dict[str, Any], keep_image_body: bool = True
+    ) -> Dict[str, Any]:
         """处理普通消息（使用已有的图片转述、文本格式化等）"""
         role = msg.get("role", "user")
 
@@ -118,8 +124,8 @@ class MessageProcessor:
         image_ref_text = self._build_image_refs_text(image_components)
 
         # 构建最终内容
-        # 用户消息：无图片 -> 字符串，有图片 -> 多模态列表
-        if not image_components:
+        # 用户消息：无图片（或不保留图片本体）-> 只有文本块，有图片 -> 多模态列表
+        if not image_components or not keep_image_body:
             final_content = [{"type": "text", "text": xml_content}]
             if image_ref_text:
                 final_content.append({"type": "text", "text": image_ref_text})
