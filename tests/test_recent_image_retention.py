@@ -51,6 +51,9 @@ def test_read_image_as_data_url_keeps_accepted_formats_and_converts_the_rest(tmp
     assert read_image_as_data_url("https://example.com/a.png") == ""
     (tmp_path / "not-image.png").write_bytes(b"plain text")
     assert read_image_as_data_url(str(tmp_path / "not-image.png")) == ""
+    # 文件头是 PNG，内容解不开：不能当成好图透传
+    (tmp_path / "broken.png").write_bytes(b"\x89PNG\r\n\x1a\n" + b"\x00" * 16)
+    assert read_image_as_data_url(str(tmp_path / "broken.png")) == ""
 
 
 def _front_desk() -> FrontDesk:
@@ -130,8 +133,18 @@ def test_only_recent_seven_user_messages_keep_images_as_data_uri(tmp_path, monke
     recent_png = _write_image(tmp_path, "recent.png", "PNG")
     recent_bmp = _write_image(tmp_path, "recent.bmp", "BMP")
     missing = str(tmp_path / "cleaned-up.png")
+    # 缓存写入失败时，账本里的图只有 data URI，没有本地路径
+    cache_failed = {
+        "type": "image_url",
+        "image_url": {"url": "data:image/jpeg;base64,CACHE_FAILED_IMAGE"},
+        "original_url": "data:image/jpeg;base64,CACHE_FAILED_IMAGE",
+        "original_file_url": "data:image/jpeg;base64,CACHE_FAILED_IMAGE",
+    }
+    cache_failed_message = _user("m0", 0.5, "缓存失败的老图")
+    cache_failed_message["content"].append(cache_failed)
     recent_dialogue = [
-        _user("m1", 1.0, "老图", old),  # 往前第 4 条群友消息，超出上限
+        cache_failed_message,
+        _user("m1", 1.0, "很早的图", old),  # 往前第 4 条群友消息，超出上限
         _user("m2", 2.0, "获奖名单", recent_png),
         {
             "role": "assistant",
@@ -156,9 +169,13 @@ def test_only_recent_seven_user_messages_keep_images_as_data_uri(tmp_path, monke
 
     asyncio.run(fd.rewrite_prompt_for_llm(CHAT_ID, event, req))
 
-    old_message = _context_for(req, "老图")
+    old_message = _context_for(req, "很早的图")
     assert _image_urls(old_message) == []
     assert any(f"[Image Ref 1] {old}" in part.get("text", "") for part in old_message["content"])
+    # 只有 data URI 的老图：不带本体，也不把 base64 抄进路径行
+    cache_failed_context = _context_for(req, "缓存失败的老图")
+    assert _image_urls(cache_failed_context) == []
+    assert "CACHE_FAILED_IMAGE" not in str(cache_failed_context["content"])
 
     [recent_png_url] = _image_urls(_context_for(req, "获奖名单"))
     assert recent_png_url.startswith("data:image/png;base64,")

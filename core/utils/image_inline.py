@@ -97,7 +97,14 @@ def read_image_as_data_url(ref: str) -> str:
         return ""
 
     mime = _sniff_accepted_mime(data)
-    if not mime:
+    if mime:
+        # 文件头对得上不代表能解码：缓存写入失败时账本存的是原始字节
+        try:
+            with Image.open(io.BytesIO(data)) as img:
+                img.verify()
+        except Exception:
+            return ""
+    else:
         try:
             data = _reencode_as_webp(data)
         except Exception:

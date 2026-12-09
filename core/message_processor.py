@@ -174,19 +174,23 @@ class MessageProcessor:
         for item in image_components:
             if not isinstance(item, dict):
                 continue
-            ref = (
-                item.get("cache_path")
-                or item.get("local_file_path")
-                or item.get("original_file_url")
-                or item.get("original_url")
+            # 缓存写入失败时这几个字段存的是完整 data URI，不能抄进路径行
+            image_url = item.get("image_url", {})
+            candidates = (
+                item.get("cache_path"),
+                item.get("local_file_path"),
+                item.get("original_file_url"),
+                item.get("original_url"),
+                image_url.get("url") if isinstance(image_url, dict) else None,
             )
-
-            if not ref:
-                image_url = item.get("image_url", {})
-                if isinstance(image_url, dict):
-                    url = image_url.get("url", "")
-                    if isinstance(url, str) and url and not url.startswith("data:"):
-                        ref = url
+            ref = next(
+                (
+                    value
+                    for value in candidates
+                    if isinstance(value, str) and value and not value.startswith("data:")
+                ),
+                "",
+            )
 
             if isinstance(ref, str) and ref:
                 refs.append(ref)
