@@ -363,20 +363,27 @@ def _first_text(content: Any) -> str | None:
     return text if isinstance(text, str) else None
 
 
+# AstrBot LLMSummaryCompressor 压缩后插在摘要后面的固定确认语，不是助理说的话。
+_COMPRESSION_ACK_TEXT = "Acknowledged the summary of our previous conversation history."
+
+
 def _find_current_request_index(
     messages: list[Any], provider_request: Any
 ) -> int | None:
     """本轮用户消息在 messages 中的位置；``req.prompt`` 为空时返回 None。
 
     AstrBot 组装本轮用户消息时把 ``req.prompt`` 放在第一个文本块，从后往前找
-    最近的一条，避开历史里内容相同的旧消息。
+    最近的一条，避开历史里内容相同的旧消息；一轮中途追加的续接消息（插话可能和
+    本轮正文同文）不算。
     """
     prompt = getattr(provider_request, "prompt", None)
     if not isinstance(prompt, str) or not prompt.strip():
         return None
     for idx in range(len(messages) - 1, -1, -1):
         message = messages[idx]
-        if getattr(message, "role", None) != "user":
+        if getattr(message, "role", None) != "user" or getattr(
+            message, "_turn_continuation", False
+        ):
             continue
         if _first_text(getattr(message, "content", None)) == prompt:
             return idx
@@ -426,6 +433,11 @@ def extract_completed_agent_messages(
     for message in all_messages[start:]:
         role = getattr(message, "role", None)
         if role not in ("assistant", "tool"):
+            continue
+        if role == "assistant" and _first_text(
+            getattr(message, "content", None)
+        ) == _COMPRESSION_ACK_TEXT:
+            # 本轮用户消息被一起压进摘要时，锚点落在摘要上，跳过压缩器的确认语
             continue
         if role == "tool" and not completed_messages:
             # 切片起点落在工具链中间：这条回执的调用不在本次切片里，

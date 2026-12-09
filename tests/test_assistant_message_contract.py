@@ -308,3 +308,45 @@ def test_extract_completed_agent_messages_after_compaction_without_prompt_text()
         "assistant", "tool", "assistant", "tool", "assistant"
     ]
     assert extracted[-1].content[0].model_dump() == {"type": "text", "text": "看到了"}
+
+
+def test_extract_completed_agent_messages_ignores_same_text_follow_up():
+    """一轮中途的插话和本轮正文同文时，不能把插话当成本轮起点。"""
+    provider_request = SimpleNamespace(
+        contexts=[], prompt="继续", image_urls=[], audio_urls=[],
+        extra_user_content_parts=[], system_prompt="",
+    )
+    follow_up = DummyMessage(role="user", content=[DummyPart({"type": "text", "text": "继续"})])
+    follow_up._turn_continuation = True
+    messages = [
+        DummyMessage(role="user", content=[DummyPart({"type": "text", "text": "继续"})]),
+        DummyMessage(role="assistant", tool_calls=[DummyPart({"id": "call_1"})], content=[]),
+        DummyMessage(role="tool", content="结果", tool_call_id="call_1"),
+        follow_up,
+        DummyMessage(role="assistant", content="好的"),
+    ]
+
+    extracted = extract_completed_agent_messages(messages, provider_request)
+
+    assert [message.role for message in extracted] == ["assistant", "tool", "assistant"]
+
+
+def test_extract_completed_agent_messages_skips_compression_ack():
+    """本轮用户消息被一起压进摘要时，压缩器的固定确认语不能当成助理的话入账。"""
+    provider_request = SimpleNamespace(
+        contexts=[{"role": "user", "content": "历史"}], prompt="查一下",
+        image_urls=[], audio_urls=[], extra_user_content_parts=[], system_prompt="",
+    )
+    messages = [
+        DummyMessage(role="user", content="Our previous history conversation summary: ……"),
+        DummyMessage(
+            role="assistant",
+            content="Acknowledged the summary of our previous conversation history.",
+        ),
+        DummyMessage(role="assistant", content=[DummyPart({"type": "text", "text": "查到了"})]),
+    ]
+
+    extracted = extract_completed_agent_messages(messages, provider_request)
+
+    assert len(extracted) == 1
+    assert extracted[0].content[0].model_dump() == {"type": "text", "text": "查到了"}
