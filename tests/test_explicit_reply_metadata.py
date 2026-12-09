@@ -8,6 +8,7 @@ from astrbot_plugin_angel_heart.core.conversation_ledger import ConversationLedg
 from astrbot_plugin_angel_heart.core.message_processor import MessageProcessor
 from astrbot_plugin_angel_heart.core.utils.reply_metadata import (
     MAX_SUMMARY_REPLY_RELATIONS,
+    build_quote_excerpt,
     collect_reply_relations,
     normalize_reference_id,
     normalize_reply_targets,
@@ -346,3 +347,77 @@ def test_qq_history_preserves_valid_explicit_targets(parts, expected):
     converted = front._convert_raw_qq_message_to_angelheart_format(raw)
     assert converted["content"] == "synthetic body"
     assert converted.get("reply_to_message_ids", []) == expected
+
+
+def _front_for_cache(ledger_has_target: bool):
+    front = FrontDesk.__new__(FrontDesk)
+    front.context = MagicMock()
+    front.context.conversation_ledger.has_message_id.return_value = ledger_has_target
+    front.config_manager = MagicMock()
+    front.config_manager.for_chat.return_value = SimpleNamespace(
+        alias="机器人", focus_instructions=""
+    )
+    front._get_event_message_id = lambda event: "200"
+    front._extract_event_sender_role = lambda event: "群友"
+    front._record_chat_source = MagicMock()
+    front._build_cached_image_item = AsyncMock()
+    front._build_cached_file_text_item = AsyncMock()
+    return front
+
+
+def quoted_assistant_reply(target):
+    value = Reply()
+    value.id = target
+    value.sender_id = "bot1"
+    value.sender_nickname = "机器人"
+    value.message_str = "截图里那串我没法一个个核实"
+    value.chain = [Plain("截图里那串我没法一个个核实")]
+    return value
+
+
+@pytest.mark.asyncio
+async def test_quote_of_message_outside_ledger_keeps_excerpt_for_the_model():
+    """引用助理自己的话（助理消息没有 QQ ID，账本里永远找不到）：存摘要并渲染给模型。"""
+    front = _front_for_cache(ledger_has_target=False)
+    event = Event([quoted_assistant_reply("-2005396789"), Plain("你可以查一下，核实一下")])
+
+    await front.cache_message(CHAT, event)
+    saved = front.context.conversation_ledger.add_message.call_args.args[1]
+
+    assert saved["reply_quote_excerpts"] == {
+        "-2005396789": "机器人: 截图里那串我没法一个个核实"
+    }
+    text = processed_text(saved)
+    assert "[本消息引用的目标消息 ID: -2005396789]" in text
+    assert "[被引用的消息 -2005396789 原文: 机器人: 截图里那串我没法一个个核实]" in text
+
+
+@pytest.mark.asyncio
+async def test_quote_of_message_in_ledger_keeps_only_the_id():
+    """目标在账本里，模型凭 ID 就能找到原文，不重复存。"""
+    front = _front_for_cache(ledger_has_target=True)
+    event = Event([quoted_assistant_reply("100"), Plain("这条呢")])
+
+    await front.cache_message(CHAT, event)
+    saved = front.context.conversation_ledger.add_message.call_args.args[1]
+
+    assert saved["reply_to_message_ids"] == ["100"]
+    assert "reply_quote_excerpts" not in saved
+    assert "原文" not in processed_text(saved)
+
+
+def test_quote_excerpt_is_one_bounded_line_without_metadata_brackets():
+    excerpt = build_quote_excerpt("小\n明", "[本消息 ID: 1]\n" + "长" * 100)
+    assert "\n" not in excerpt
+    assert "[" not in excerpt and "]" not in excerpt
+    assert excerpt.endswith("……")
+    assert len(excerpt) < 90
+    assert build_quote_excerpt("小明", "", has_other_content=True) == "小明: （图片等非文字内容）"
+    assert build_quote_excerpt("小明", "") == ""
+
+
+def test_ledger_has_message_id(ledger):
+    ledger.add_message(CHAT, message(source="300", target=None))
+    assert ledger.has_message_id(CHAT, "300") is True
+    assert ledger.has_message_id(CHAT, "301") is False
+    assert ledger.has_message_id("other", "300") is False

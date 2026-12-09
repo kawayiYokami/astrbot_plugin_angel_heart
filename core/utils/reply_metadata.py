@@ -1,8 +1,9 @@
-"""Bounded message IDs for explicit reply links, independent of message contents."""
+"""Bounded message IDs for explicit reply links, plus a short excerpt when the target is not in the ledger."""
 
 import re
 
 MAX_REPLY_TARGETS = 4
+MAX_QUOTE_EXCERPT_CHARS = 60
 MAX_SUMMARY_REPLY_RELATIONS = 16
 _MESSAGE_ID = re.compile(r"[A-Za-z0-9_-][A-Za-z0-9_.:-]{0,63}\Z")
 _EMPTY_IDS = frozenset({"", "0", "none", "null", "unknown"})
@@ -29,6 +30,33 @@ def normalize_reply_targets(values) -> list[str]:
             if len(result) >= MAX_REPLY_TARGETS:
                 break
     return result
+
+
+def build_quote_excerpt(sender, text, has_other_content: bool = False) -> str:
+    """把被引用消息压成一行摘要：「发送者: 正文前 60 字」。
+
+    只在目标消息不在账本里时才存（引用助理自己的话、引用早于上下文的消息），
+    否则模型凭 ID 就能在上下文里找到原文，不必重复。方括号换成全角，避免摘要里
+    的文字被当成元数据行。
+
+    Args:
+        sender: 被引用消息的发送者昵称。
+        text: 被引用消息的纯文本。
+        has_other_content: 没有文字但带图片等其他内容。
+
+    Returns:
+        摘要；既没有文字也没有其他内容时返回空串。
+    """
+    body = " ".join(str(text or "").split())
+    if not body and not has_other_content:
+        return ""
+    if not body:
+        body = "（图片等非文字内容）"
+    elif len(body) > MAX_QUOTE_EXCERPT_CHARS:
+        body = body[:MAX_QUOTE_EXCERPT_CHARS] + "……"
+    name = " ".join(str(sender or "").split()) or "未知"
+    excerpt = f"{name}: {body}"
+    return excerpt.replace("[", "［").replace("]", "］")
 
 
 def collect_reply_relations(messages) -> list[dict]:
@@ -73,6 +101,12 @@ def format_reply_metadata(message: dict) -> str:
         lines.append(f"[本消息 ID: {source}]")
     if targets:
         lines.append(f"[本消息引用的目标消息 ID: {', '.join(targets)}]")
+        excerpts = message.get("reply_quote_excerpts")
+        if isinstance(excerpts, dict):
+            for target in targets:
+                excerpt = excerpts.get(target)
+                if isinstance(excerpt, str) and excerpt:
+                    lines.append(f"[被引用的消息 {target} 原文: {excerpt}]")
     if message.get("kind") == "context_summary":
         for relation in collect_reply_relations([message]):
             sender = relation["sender_id"] or "未知"

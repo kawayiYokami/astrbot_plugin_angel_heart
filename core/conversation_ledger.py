@@ -486,6 +486,19 @@ class ConversationLedger:
         self._quote_cursors[chat_id] = cursor
         message["quote_no"] = cursor
 
+    def has_message_id(self, chat_id: str, message_id: str) -> bool:
+        """账本里是否有这条原始消息（按 ``source_message_id``）。"""
+        if not message_id:
+            return False
+        with self._get_chat_lock(chat_id):
+            ledger = self._ledgers.get(chat_id)
+            if not ledger:
+                return False
+            return any(
+                str(message.get("source_message_id", "") or "") == message_id
+                for message in ledger["messages"]
+            )
+
     def get_message_id_by_quote_no(self, chat_id: str, quote_no: int) -> str:
         """按编号查原始消息 ID；编号不存在或已被压缩掉时返回空串。"""
         with self._get_chat_lock(chat_id):
