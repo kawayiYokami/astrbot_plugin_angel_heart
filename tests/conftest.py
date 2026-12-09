@@ -145,6 +145,11 @@ class ImageURLPart:
         }
 
 
+class TextPart:
+    def __init__(self, text):
+        self.text = text
+
+
 class Context:
     """astrbot.api.star 与 astrbot.core.star.context 共用同一身份。"""
 
@@ -221,6 +226,7 @@ astrbot_components_module.Poke = Poke
 astrbot_components_module.Reply = Reply
 
 astrbot_core_agent_message_module.ImageURLPart = ImageURLPart
+astrbot_core_agent_message_module.TextPart = TextPart
 
 astrbot_core_star_context_module.Context = Context
 

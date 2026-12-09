@@ -54,6 +54,12 @@ from ..core.debounce_manager import PROCESS, KILL
 # 事件上的 prompt 来源标记，供下游插件（如天使之魂）区分正文是否已带抬头。
 PROMPT_REWRITTEN_KEY = "angelheart_prompt_rewritten"
 
+# 助理上次发言之后的近期图片随本轮一起直传。秘书判过「不回复」的那一批，
+# 半分钟后有人点名时已经不在防抖窗口里，图片只剩一行路径，主模型几乎不会
+# 主动去调图片工具。数量和时间都卡死，避免老图或一长串图被搬进当前附件。
+UNANSWERED_IMAGE_LIMIT = 4
+UNANSWERED_IMAGE_MAX_AGE_SECONDS = 600
+
 
 def mark_prompt_rewrite_flag(event: Any, rewritten: bool, chat_id: str = "") -> None:
     """在事件上留下本轮 prompt 是否被本插件重写过的标记。
@@ -2479,6 +2485,63 @@ class FrontDesk:
         window = recent_dialogue[start_idx : end_idx + 1]
         return self._collect_non_current_image_urls(window, current_message_id)
 
+    def _collect_unanswered_extra_image_urls(
+        self, recent_dialogue: List[Dict], current_message_id: str
+    ) -> List[str]:
+        """收集助理上次发言之后、当前消息之前的近期图片。
+
+        防抖窗口只覆盖这一次点名攒下的消息。群友先发图、秘书判了不回复，
+        随后再点名时，那张图已经落到窗口外，主模型只能看到 ``[Image Ref n]``
+        路径。这里把「还没被回应过」的那一段里的图补回来，只取当前消息之前
+        ``UNANSWERED_IMAGE_MAX_AGE_SECONDS`` 秒内的、最近的
+        ``UNANSWERED_IMAGE_LIMIT`` 张；本地缓存已失效的跳过。
+
+        Args:
+            recent_dialogue: 截至当前消息的账本切片，按时间排序。
+            current_message_id: 当前事件的消息 ID。
+
+        Returns:
+            按时间先后排列的图片引用，不含当前消息自己的图片。
+        """
+        if not current_message_id:
+            return []
+
+        current_idx = -1
+        last_assistant_idx = -1
+        for idx, msg in enumerate(recent_dialogue):
+            if str(msg.get("source_message_id", "") or "") == current_message_id:
+                current_idx = idx
+                break
+            if msg.get("role") == "assistant":
+                last_assistant_idx = idx
+        if current_idx == -1:
+            return []
+
+        current_ts = recent_dialogue[current_idx].get("timestamp")
+        if not isinstance(current_ts, (int, float)) or current_ts <= 0:
+            return []
+
+        image_urls: List[str] = []
+        for msg in recent_dialogue[last_assistant_idx + 1 : current_idx]:
+            if msg.get("role") != "user":
+                continue
+            ts = msg.get("timestamp")
+            if not isinstance(ts, (int, float)) or ts <= 0:
+                continue
+            if current_ts - ts > UNANSWERED_IMAGE_MAX_AGE_SECONDS:
+                continue
+            content = msg.get("content")
+            if not isinstance(content, list):
+                continue
+            for item in content:
+                if not isinstance(item, dict) or item.get("type") != "image_url":
+                    continue
+                url = self._image_item_request_url(item)
+                if url and url not in image_urls and self._is_readable_image_ref(url):
+                    image_urls.append(url)
+
+        return image_urls[-UNANSWERED_IMAGE_LIMIT:]
+
     def _collect_current_image_urls(
         self, recent_dialogue: List[Dict], current_message_id: str
     ) -> List[str]:
@@ -2538,12 +2601,16 @@ class FrontDesk:
         return image_urls
 
     def _append_extra_image_urls_to_request(self, req: Any, image_urls: List[str]):
-        """把非当前消息的 ledger 图片追加为当前请求的额外多模态块。"""
+        """把非当前消息的 ledger 图片追加为当前请求的额外多模态块。
+
+        每张图前面放一行路径，和聊天记录里 ``[Image Ref n]`` 后面的路径一致，
+        模型据此认出这张图是谁、在哪条消息里发的，不会当成当前消息的附图。
+        """
         if not image_urls:
             return
 
         try:
-            from astrbot.core.agent.message import ImageURLPart
+            from astrbot.core.agent.message import ImageURLPart, TextPart
         except Exception as e:
             logger.warning(f"AngelHeart: 无法导入 ImageURLPart，跳过聚合图片追加: {e}")
             return
@@ -2556,11 +2623,17 @@ class FrontDesk:
 
         for url in image_urls:
             try:
-                req.extra_user_content_parts.append(
-                    ImageURLPart(image_url={"url": url})
+                # data URI 在聊天记录里本来就没有路径行，不把 base64 抄进正文
+                label = TextPart(
+                    text="[聊天记录中的图片]"
+                    if url.startswith("data:")
+                    else f"[聊天记录中的图片: {url}]"
                 )
+                image = ImageURLPart(image_url={"url": url})
             except Exception as e:
                 logger.warning(f"AngelHeart: 追加聚合图片失败: {e}")
+                continue
+            req.extra_user_content_parts.extend([label, image])
 
     def _replace_current_image_attachment_paths(
         self, req: Any, current_image_urls: List[str]
@@ -2790,13 +2863,19 @@ class FrontDesk:
             chat_id, event, req
         )
         new_contexts[:0] = persona_examples
-        extra_image_urls = (
-            self._collect_debounce_window_extra_image_urls(
+        extra_image_urls: List[str] = []
+        if preserve_current_image_urls:
+            window_image_urls = self._collect_debounce_window_extra_image_urls(
                 recent_dialogue, event, current_message_id
             )
-            if preserve_current_image_urls
-            else []
-        )
+            # 未回应段里落在防抖窗口之前的图排在前面，保持时间顺序
+            extra_image_urls = [
+                url
+                for url in self._collect_unanswered_extra_image_urls(
+                    recent_dialogue, current_message_id
+                )
+                if url not in window_image_urls
+            ] + window_image_urls
         current_image_urls = self._collect_current_image_urls(
             recent_dialogue, current_message_id
         )

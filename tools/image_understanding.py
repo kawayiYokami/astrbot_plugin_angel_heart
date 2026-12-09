@@ -15,7 +15,10 @@ class AngelDescribeImageTool(FunctionTool):
     config_manager: Any = field(repr=False, default=None)
     astr_context: Any = field(repr=False, default=None)
     name: str = "angel_describe_image"
-    description: str = "解析图片内容；当 astrbot_file_read_tool 读取不了图片时使用。"
+    description: str = (
+        "查看聊天记录里某张图片的内容，path 填 [Image Ref n] 后面的路径；"
+        "有 astrbot_file_read_tool 且它能读出图片时优先用它。"
+    )
     parameters: dict = field(
         default_factory=lambda: {
             "type": "object",

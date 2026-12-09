@@ -232,9 +232,13 @@ def test_appends_non_current_aggregated_images_as_extra_content_parts():
 
     assert req.image_urls == ["file:///tmp/current.png"]
     # 只补防抖窗口内非当前的 AGGREGATED_IMAGE，窗口外 OLD_IMAGE 不应被搬到附件
-    assert [p.image_url.url for p in req.extra_user_content_parts] == [
-        "data:image/png;base64,AGGREGATED_IMAGE"
-    ]
+    assert [
+        p.image_url.url
+        for p in req.extra_user_content_parts
+        if hasattr(p, "image_url")
+    ] == ["data:image/png;base64,AGGREGATED_IMAGE"]
+    # data URI 只带通用标签，不把 base64 抄进正文
+    assert req.extra_user_content_parts[0].text == "[聊天记录中的图片]"
 
 
 def test_window_history_images_are_not_moved_to_current_attachment():
