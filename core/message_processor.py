@@ -192,8 +192,9 @@ class MessageProcessor:
                 "",
             )
 
-            if isinstance(ref, str) and ref:
-                refs.append(ref)
+            # 没有本地路径的图（缓存写入失败）也占一行：滑出保留范围后不至于无痕，
+            # 模型至少知道这里有过一张看不到的图
+            refs.append(ref or "(未缓存，无法查看)")
 
         if not refs:
             return ""

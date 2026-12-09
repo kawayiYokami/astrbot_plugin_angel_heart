@@ -58,14 +58,15 @@ PROMPT_REWRITTEN_KEY = "angelheart_prompt_rewritten"
 # 主模型请求里图片的去向，各层只管自己那一件事：
 #
 # - 防抖窗口（DebounceManager）：决定把哪些消息攒成一批交给秘书判断、哪一条
-#   作为当前消息放行。它不管图片可不可见。
+#   作为当前消息放行。它本身不处理图片，请求重建只借用它的起止边界。
 # - 请求重建（rewrite_prompt_for_llm，挂在 on_llm_request 上，AstrBot 组装请求
 #   之前）：按账本重写 req.contexts / req.prompt，图片的去留在这里定：
 #   - 当前消息自己的图：走 req.image_urls，由 AstrBot 各 Provider 的
 #     assemble_context 读成 base64，这一轮的组装各家都会读本地路径。
-#   - 当前消息之前最近 RECENT_IMAGE_MESSAGE_LIMIT 条群友消息里的图：保留本体，
-#     由插件自己读成 data URI，格式收敛到 png / jpeg / webp / gif
-#     （core/utils/image_inline.py）。不能交给上游：AstrBot 的 Anthropic 适配器
+#   - 当前消息之前最近 RECENT_IMAGE_MESSAGE_LIMIT 条群友消息里的图，以及本轮防抖
+#     窗口里的图（秘书是看过这一批才决定回复的，窗口宽于七条时取并集）：保留本体，
+#     由插件自己读成 data URI，格式、尺寸、base64 后体积都先收敛好，收敛不下来的
+#     拿掉只留路径行（core/utils/image_inline.py）。不能交给上游：AstrBot 的 Anthropic 适配器
 #     转换历史时只认 data URI，其余直接丢弃；OpenAI 兼容适配器读不出本地文件时
 #     把路径原样发出去，服务商回 400，坏块留在会话里每轮都炸（#104）。
 #   - 更早的图：只留 [Image Ref n] 路径行，模型需要时调 angel_describe_image。
@@ -2377,12 +2378,17 @@ class FrontDesk:
         chat_id: str,
         current_message_id: str,
         scene_hint: str | None = None,
+        window_message_ids: set[str] | None = None,
     ) -> List[Dict]:
         """使用 MessageProcessor 构建上下文列表
 
         编号写在消息本身（quote_no），渲染抬头时自然带上，不需要额外映射。
-        只有当前消息之前最近 ``RECENT_IMAGE_MESSAGE_LIMIT`` 条群友消息保留图片本体，
-        更早的只留 ``[Image Ref n]`` 路径行，规则见该常量的注释。
+        当前消息之前最近 ``RECENT_IMAGE_MESSAGE_LIMIT`` 条群友消息、以及本轮防抖窗口
+        里的消息保留图片本体，更早的只留 ``[Image Ref n]`` 路径行，规则见该常量的注释。
+
+        Args:
+            window_message_ids: 本轮防抖窗口内消息的 ``source_message_id``。秘书是把
+                这一批一起看过才决定回复的，窗口宽于七条时也不能让前面几条的图退化。
         """
         new_contexts = []
         if scene_hint:
@@ -2407,6 +2413,13 @@ class FrontDesk:
                 and msg.get("sender_name") != "tool_result"
             ):
                 keep_image_ids.add(id(msg))
+        if window_message_ids:
+            for msg in recent_dialogue:
+                if (
+                    not is_current(msg)
+                    and str(msg.get("source_message_id", "") or "") in window_message_ids
+                ):
+                    keep_image_ids.add(id(msg))
 
         # 1) 历史消息（不编号）：摘要前缀，一律不带图片本体
         for msg in historical_context:
@@ -2414,15 +2427,47 @@ class FrontDesk:
             new_contexts.append(processed_msg)
 
         # 2) 最新消息（按当前消息 ID 过滤，避免与 req.prompt 对应的新消息重复）
+        stripped = 0
         for msg in recent_dialogue:
             if is_current(msg):
                 continue
-            processed_msg = processor.process_message(
-                msg, keep_image_body=id(msg) in keep_image_ids
-            )
-            new_contexts.append(processed_msg)
+            keep = id(msg) in keep_image_ids
+            content = msg.get("content")
+            if not keep and isinstance(content, list) and any(
+                isinstance(item, dict) and item.get("type") == "image_url"
+                for item in content
+            ):
+                stripped += 1
+            new_contexts.append(processor.process_message(msg, keep_image_body=keep))
 
+        if stripped:
+            logger.debug(
+                f"AngelHeart[{chat_id}]: {stripped} 条较早的带图消息只留路径行，"
+                f"不带图片本体（保留最近 {RECENT_IMAGE_MESSAGE_LIMIT} 条群友消息与防抖窗口）"
+            )
         return new_contexts
+
+    def _debounce_window_message_ids(
+        self, recent_dialogue: List[Dict], event: Any
+    ) -> set[str]:
+        """本轮防抖窗口（起点到终点）内消息的 ``source_message_id``；没有窗口返回空集。"""
+        try:
+            manager = self.context.debounce_manager
+            start_id = str(manager.get_start_message_id(event) or "")
+            end_id = str(manager.get_end_message_id(event) or "")
+        except Exception:
+            return set()
+        if not start_id or not end_id:
+            return set()
+
+        ids = [str(msg.get("source_message_id", "") or "") for msg in recent_dialogue]
+        if start_id not in ids or end_id not in ids:
+            return set()
+        start_idx = ids.index(start_id)
+        end_idx = len(ids) - 1 - ids[::-1].index(end_id)
+        if end_idx < start_idx:
+            return set()
+        return {sid for sid in ids[start_idx : end_idx + 1] if sid}
 
     def _ensure_tool_call_pairing(
         self, chat_id: str, contexts: List[Dict]
@@ -2782,6 +2827,9 @@ class FrontDesk:
             chat_id,
             current_message_id,
             scene_hint,
+            window_message_ids=self._debounce_window_message_ids(
+                recent_dialogue, event
+            ),
         )
 
         # 3.1 渲染当前 prompt

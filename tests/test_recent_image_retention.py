@@ -4,8 +4,12 @@
 - 七条之内的图必须以 data URI 进上下文，不能把本地路径交给上游
   （Anthropic 适配器会丢掉，OpenAI 兼容接口会 400 并把坏块留在会话里）。
 - 七条之外的图不带本体，只留 [Image Ref n] 路径行。
+- 防抖窗口宽于七条时，窗口内的图也保留本体（取并集）。
 - 服务商不认的格式（BMP 等）要先转成 png / jpeg / webp / gif。
+- 尺寸、base64 之后的体积超限的，先缩边重编码，压不下来就拿掉；服务商拒收是整轮
+  失败，而且这张图还在保留范围里，下一条消息会再失败一次。
 - 读不出的图直接拿掉，不能留下一个坏的 image_url。
+- 缓存写入失败、只有 data URI 的图滑出保留范围后，仍留一行占位，不能无痕。
 - 历史图片留在原消息里，不再挂到当前这一轮的附件上。
 """
 
@@ -13,11 +17,14 @@ from __future__ import annotations
 
 import asyncio
 import base64
+import io
+import os
 from types import SimpleNamespace
 from unittest.mock import MagicMock
 
 from PIL import Image
 
+from astrbot_plugin_angel_heart.core.utils import image_inline
 from astrbot_plugin_angel_heart.core.utils.image_inline import read_image_as_data_url
 from astrbot_plugin_angel_heart.core.work_ledger import WorkLedger
 from astrbot_plugin_angel_heart.roles import front_desk as front_desk_module
@@ -54,6 +61,62 @@ def test_read_image_as_data_url_keeps_accepted_formats_and_converts_the_rest(tmp
     # 文件头是 PNG，内容解不开：不能当成好图透传
     (tmp_path / "broken.png").write_bytes(b"\x89PNG\r\n\x1a\n" + b"\x00" * 16)
     assert read_image_as_data_url(str(tmp_path / "broken.png")) == ""
+    # file:// 形态
+    assert read_image_as_data_url((tmp_path / "a.png").as_uri()) == png_url
+
+
+def _decoded(url: str) -> Image.Image:
+    return Image.open(io.BytesIO(base64.b64decode(url.partition(",")[2])))
+
+
+def test_oversized_dimensions_are_shrunk_instead_of_passed_through(tmp_path):
+    # 纯色大图体积很小，只卡字节会原样放行，服务商按尺寸拒收
+    path = tmp_path / "huge.png"
+    Image.new("RGB", (9000, 9000), (10, 10, 10)).save(path, format="PNG")
+    assert path.stat().st_size < image_inline.MAX_ENCODED_BYTES
+
+    url = read_image_as_data_url(str(path))
+
+    assert url.startswith("data:image/webp;base64,")
+    assert max(_decoded(url).size) <= image_inline.MAX_IMAGE_SIDE
+
+
+def test_size_limit_applies_after_base64(tmp_path, monkeypatch):
+    path = tmp_path / "noise.png"
+    Image.frombytes("RGB", (128, 128), os.urandom(128 * 128 * 3)).save(path, format="PNG")
+    raw_size = path.stat().st_size
+    # 原始字节在线内、base64 之后过线：不能原样放行
+    monkeypatch.setattr(image_inline, "MAX_ENCODED_BYTES", raw_size + 1024)
+
+    url = read_image_as_data_url(str(path))
+
+    assert not url.startswith("data:image/png")
+    assert len(url) <= raw_size + 1024
+
+
+def test_large_unsupported_format_is_reencoded_not_rejected_up_front(tmp_path, monkeypatch):
+    # BMP 体积远超上限，转 webp 后很小，不能按原始体积预先拒掉
+    path = tmp_path / "big.bmp"
+    Image.new("RGB", (1500, 1500), (0, 120, 200)).save(path, format="BMP")
+    monkeypatch.setattr(image_inline, "MAX_ENCODED_BYTES", 200 * 1024)
+    assert path.stat().st_size > 200 * 1024
+
+    assert read_image_as_data_url(str(path)).startswith("data:image/webp;base64,")
+
+
+def test_cached_result_follows_file_changes(tmp_path):
+    path = tmp_path / "same-name.png"
+    Image.new("RGB", (4, 4), (255, 0, 0)).save(path, format="PNG")
+    first = read_image_as_data_url(str(path))
+    assert read_image_as_data_url(str(path)) == first
+
+    Image.new("RGB", (8, 8), (0, 255, 0)).save(path, format="PNG")
+    stat = path.stat()
+    os.utime(path, ns=(stat.st_atime_ns, stat.st_mtime_ns + 10**9))
+
+    second = read_image_as_data_url(str(path))
+    assert second != first
+    assert _decoded(second).size == (8, 8)
 
 
 def _front_desk() -> FrontDesk:
@@ -176,6 +239,7 @@ def test_only_recent_seven_user_messages_keep_images_as_data_uri(tmp_path, monke
     cache_failed_context = _context_for(req, "缓存失败的老图")
     assert _image_urls(cache_failed_context) == []
     assert "CACHE_FAILED_IMAGE" not in str(cache_failed_context["content"])
+    assert "[Image Ref 1] (未缓存，无法查看)" in str(cache_failed_context["content"])
 
     [recent_png_url] = _image_urls(_context_for(req, "获奖名单"))
     assert recent_png_url.startswith("data:image/png;base64,")
@@ -193,3 +257,35 @@ def test_only_recent_seven_user_messages_keep_images_as_data_uri(tmp_path, monke
     )
     # 历史图片留在原消息里，不挂到当前这一轮
     assert req.extra_user_content_parts == []
+
+
+def test_debounce_window_wider_than_limit_keeps_window_images(tmp_path, monkeypatch):
+    monkeypatch.setattr(front_desk_module, "RECENT_IMAGE_MESSAGE_LIMIT", 2)
+    before = _write_image(tmp_path, "before.png", "PNG")
+    window_first = _write_image(tmp_path, "window-first.png", "PNG")
+    recent_dialogue = [
+        _user("w0", 1.0, "窗口之前", before),
+        _user("w1", 2.0, "窗口第一条", window_first),
+        _user("w2", 3.0, "窗口第二条"),
+        _user("w3", 4.0, "窗口第三条"),
+        _user("w4", 5.0, "@fairy"),
+    ]
+    fd = _front_desk()
+    fd.context.debounce_manager.get_start_message_id.return_value = "w1"
+    fd.context.debounce_manager.get_end_message_id.return_value = "w4"
+    event = _event("w4")
+    event.set_extra(
+        "angelheart_decision_context",
+        {"recent_dialogue": recent_dialogue, "historical_context": [], "boundary_ts": 5.0},
+    )
+    req = SimpleNamespace(
+        contexts=[], prompt="", image_urls=[], extra_user_content_parts=[], system_prompt=""
+    )
+
+    asyncio.run(fd.rewrite_prompt_for_llm(CHAT_ID, event, req))
+
+    # 窗口第一条在最近两条之外，但秘书是连同它一起看的，图要保留
+    [window_url] = _image_urls(_context_for(req, "窗口第一条"))
+    assert window_url.startswith("data:image/png;base64,")
+    # 窗口之前、又在最近两条之外：只留路径
+    assert _image_urls(_context_for(req, "窗口之前")) == []
