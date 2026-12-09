@@ -2521,7 +2521,7 @@ class FrontDesk:
         if not isinstance(current_ts, (int, float)) or current_ts <= 0:
             return []
 
-        image_urls: List[str] = []
+        candidates: List[str] = []
         for msg in recent_dialogue[last_assistant_idx + 1 : current_idx]:
             if msg.get("role") != "user":
                 continue
@@ -2537,10 +2537,19 @@ class FrontDesk:
                 if not isinstance(item, dict) or item.get("type") != "image_url":
                     continue
                 url = self._image_item_request_url(item)
-                if url and url not in image_urls and self._is_readable_image_ref(url):
-                    image_urls.append(url)
+                if url:
+                    candidates.append(url)
 
-        return image_urls[-UNANSWERED_IMAGE_LIMIT:]
+        # 缓存路径按 dHash 命名，同一张图重发会得到同一路径；从新往旧去重，
+        # 重发的那次占名额，旧的重复项不占。
+        image_urls: List[str] = []
+        for url in reversed(candidates):
+            if len(image_urls) >= UNANSWERED_IMAGE_LIMIT:
+                break
+            if url not in image_urls and self._is_readable_image_ref(url):
+                image_urls.append(url)
+        image_urls.reverse()
+        return image_urls
 
     def _collect_current_image_urls(
         self, recent_dialogue: List[Dict], current_message_id: str

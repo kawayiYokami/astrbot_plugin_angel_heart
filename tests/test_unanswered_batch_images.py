@@ -138,9 +138,11 @@ def test_unanswered_images_are_capped_by_age_and_count(tmp_path, monkeypatch):
         _user("m2", 1300.0, "[图片]", second),
         _user("m3", 1400.0, "[图片]", missing),  # 缓存已被清理
         _user("m4", 1500.0, "[图片]", third),
-        _user("m5", 1700.0, "@fairy"),
+        # 同一张图重发：缓存按 dHash 命名，路径相同，按最近这次算
+        _user("m5", 1550.0, "[图片]", first),
+        _user("m6", 1700.0, "@fairy"),
     ]
 
-    urls = _front_desk()._collect_unanswered_extra_image_urls(recent_dialogue, "m5")
+    urls = _front_desk()._collect_unanswered_extra_image_urls(recent_dialogue, "m6")
 
-    assert urls == [second, third]
+    assert urls == [third, first]
