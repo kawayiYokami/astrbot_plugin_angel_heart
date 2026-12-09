@@ -273,23 +273,38 @@ def test_extract_completed_agent_messages_survives_mid_turn_compaction():
 
 
 def test_extract_completed_agent_messages_after_compaction_without_prompt_text():
-    """纯图片消息没有正文可锚定，压缩后从最后一条用户消息之后切。"""
+    """纯图片消息没有正文可锚定：锚定最后一条非续接的用户消息。
+
+    压缩后列表又长回基线以上，不能拿旧基线去切；工具返回的图片是续接的
+    user 消息，也不是本轮起点。
+    """
     provider_request = SimpleNamespace(
-        contexts=[{"role": "user", "content": f"历史 {i}"} for i in range(150)],
+        contexts=[{"role": "user", "content": f"历史 {i}"} for i in range(6)],
         prompt="",
         image_urls=["/tmp/current.png"],
         audio_urls=[],
         extra_user_content_parts=[],
         system_prompt="",
     )
+    tool_image = DummyMessage(role="user", content=[DummyPart({"type": "image_url"})])
+    tool_image._turn_continuation = True
     messages = [
         DummyMessage(role="user", content="历史摘要"),
         DummyMessage(role="assistant", content="Acknowledged."),
         DummyMessage(role="user", content=[DummyPart({"type": "text", "text": "[图片]"})]),
+        DummyMessage(role="assistant", tool_calls=[DummyPart({"id": "call_1"})], content=[]),
+        DummyMessage(role="tool", content="截图", tool_call_id="call_1"),
+        tool_image,
+        DummyMessage(role="assistant", tool_calls=[DummyPart({"id": "call_2"})], content=[]),
+        DummyMessage(role="tool", content="搜索结果", tool_call_id="call_2"),
         DummyMessage(role="assistant", content=[DummyPart({"type": "text", "text": "看到了"})]),
     ]
+    # 长度 9 已超过基线 7，旧逻辑会从第 7 条切，丢掉前面两组工具记录
+    assert len(messages) > estimate_provider_request_baseline_count(provider_request)
 
     extracted = extract_completed_agent_messages(messages, provider_request)
 
-    assert [message.role for message in extracted] == ["assistant"]
-    assert extracted[0].content[0].model_dump() == {"type": "text", "text": "看到了"}
+    assert [message.role for message in extracted] == [
+        "assistant", "tool", "assistant", "tool", "assistant"
+    ]
+    assert extracted[-1].content[0].model_dump() == {"type": "text", "text": "看到了"}

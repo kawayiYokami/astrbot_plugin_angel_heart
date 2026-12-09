@@ -394,28 +394,33 @@ def extract_completed_agent_messages(
     做上下文压缩时会把 messages 缩成「摘要 + 最近几轮」，长度远小于基线，按长度
     切出来是空的，这一轮的回复就不进账本，下一轮模型看不到自己说过的话。压缩会
     原样保留最新一轮，所以本轮的用户消息还在。
+
+    ``req.prompt`` 为空（纯图片等）时，锚定最后一条不是「本轮续接」的用户消息：
+    AstrBot 在一轮中途追加的用户消息（工具返回的图片、插话、步数提醒）都带
+    ``_turn_continuation``，不是本轮的起点。不用最终列表长度去猜基线还有没有效：
+    压缩后列表会继续增长，长度重新超过基线不代表没压缩过。
     """
     all_messages = list(messages or [])
     if not all_messages:
         return []
 
-    start = _find_current_request_index(all_messages, provider_request)
-    if start is not None:
-        start += 1
+    anchor = _find_current_request_index(all_messages, provider_request)
+    if anchor is None:
+        anchor = next(
+            (
+                idx
+                for idx in range(len(all_messages) - 1, -1, -1)
+                if getattr(all_messages[idx], "role", None) == "user"
+                and not getattr(all_messages[idx], "_turn_continuation", False)
+            ),
+            None,
+        )
+    if anchor is not None:
+        start = anchor + 1
     else:
+        # 列表里没有任何本轮用户消息，只能按请求基线长度切
         baseline_count = estimate_provider_request_baseline_count(provider_request)
-        if baseline_count < len(all_messages):
-            start = max(0, baseline_count)
-        else:
-            # 没有可锚定的正文（如纯图片）且列表被压缩过：从最后一条用户消息之后切
-            start = next(
-                (
-                    idx + 1
-                    for idx in range(len(all_messages) - 1, -1, -1)
-                    if getattr(all_messages[idx], "role", None) == "user"
-                ),
-                len(all_messages),
-            )
+        start = max(0, min(baseline_count, len(all_messages)))
 
     completed_messages = []
     for message in all_messages[start:]:
