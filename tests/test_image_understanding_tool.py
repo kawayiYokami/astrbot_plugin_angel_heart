@@ -4,30 +4,36 @@ import asyncio
 from types import SimpleNamespace
 
 from astrbot_plugin_angel_heart.tools.image_understanding import (
-    AngelViewGroupChatImageTool,
+    AngelViewChatImageTool,
 )
 
 
 def test_image_tool_keeps_registered_schema():
-    tool = AngelViewGroupChatImageTool()
+    tool = AngelViewChatImageTool()
 
-    assert tool.name == "view_group_chat_image"
-    assert tool.description == (
-        "查看聊天记录里某张图片的内容；path 填 [Image Ref n] 后面的路径，"
-        "或当前消息里 [Image Attachment: path ...] 的路径，原样填入。"
-        "只接受本群聊聊天记录中出现过的图片，其他路径会被拒绝。"
-        "有 astrbot_file_read_tool 且它能读出图片时优先用它。"
-    )
+    assert tool.name == "view_chat_image"
+    # 说明必须交代白名单边界：能查什么、什么会被拒
+    assert "白名单" in tool.description
+    assert "本会话" in tool.description
+    assert "[Image Ref n]" in tool.description
+    assert "别的群或别的私聊" in tool.description
+    assert "原样复制" in tool.description
     assert tool.parameters == {
         "type": "object",
         "properties": {
             "path": {
                 "type": "string",
-                "description": "聊天记录里给出的图片路径，原样填入，不要自行拼接或改写。",
+                "description": (
+                    "本会话聊天记录里给出的图片路径，原样复制。只能填 [Image Ref n] "
+                    "后面那一行，或 [Image Attachment: 路径] 里的路径。"
+                ),
             },
             "focus": {
                 "type": "string",
-                "description": "想从这张图里确认的具体内容，例如“读取右下角的报错文字”。模型自身能看图时该参数会被忽略。",
+                "description": (
+                    "想从这张图里确认的具体内容，例如“读取右下角的报错文字”。"
+                    "只在你不能看图、需要转述时用得上。"
+                ),
             },
         },
         "required": ["path"],
@@ -38,12 +44,12 @@ def test_image_tool_passes_current_event_dependencies_to_ledger():
     calls = []
 
     class Ledger:
-        async def view_group_chat_image(self, **kwargs):
+        async def view_chat_image(self, **kwargs):
             calls.append(kwargs)
             return "图片描述"
 
     astr_context = object()
-    tool = AngelViewGroupChatImageTool(
+    tool = AngelViewChatImageTool(
         conversation_ledger=Ledger(),
         config_manager=SimpleNamespace(image_caption_provider_id="vision"),
         astr_context=astr_context,

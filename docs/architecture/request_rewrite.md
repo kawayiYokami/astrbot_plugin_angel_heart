@@ -32,7 +32,7 @@ AngelHeart 在 `@filter.on_llm_request` 拦截已预填充的 `ProviderRequest`�
 按 Provider `modalities` 处理：
 
 - 支持 `image`，或未声明 / 空列表：当前轮图片走 AstrBot 原生 `req.image_urls`。AngelHeart 会把附件路径换成账本缓存路径，避免引用已失效的临时文件。
-- 不支持 `image`：清空 `req.image_urls`，并过滤上下文中的图片块。主模型需要某张图细节时，再调用 `view_group_chat_image`。
+- 不支持 `image`：清空 `req.image_urls`，并过滤上下文中的图片块。主模型需要某张图细节时，再调用 `view_chat_image`。
 - 防抖窗口内的非当前图片，通过 `extra_user_content_parts` 追加为当前请求的额外多模态块；窗口外的老图不搬过来。
 - 本地文件已失效的图片块会从上下文剔除，避免把无效路径传给只认 base64 / http 的上游。
 

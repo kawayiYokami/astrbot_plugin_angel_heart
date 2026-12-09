@@ -29,7 +29,7 @@ AngelHeart 是一个专为 AstrBot 平台设计的智能群聊/私聊交互插�
 
 - **角色层**：`FrontDesk`、`Secretary`
 - **核心层**：状态、账本、防抖、配置、工作账本、群模板
-- **工具层**：`view_group_chat_image`
+- **工具层**：`view_chat_image`
 - **模型层**：`SecretaryDecision`
 - **界面层**：`webui/` 源码，构建产物在 `pages/chat-config/`，接口在 `web_api/`
 
@@ -53,7 +53,7 @@ AngelHeart 是一个专为 AstrBot 平台设计的智能群聊/私聊交互插�
 2. **上下文快照**：[`get_context_snapshot()`](core/conversation_ledger.py:467) 生成分析用上下文。
 3. **消息格式化**：[`MessageProcessor`](core/message_processor.py:22) 转换消息格式。
 4. **上下文注入**：通过 [`rewrite_prompt_for_llm()`](roles/front_desk.py:2230) 重写提示词。群聊钉在秘书判断点；私聊从账本读取。工作账本只作临时提醒。
-5. **按需图片**：主模型需要细节时调用 [`view_group_chat_image`](tools/image_understanding.py:11)，只认本会话账本里出现过的图片路径。当前模型自己能看图就直接返回图片本体，不能看图才转成文字描述。不要把 `generate_captions_for_chat()` 当成现行自动转述入口。
+5. **按需图片**：主模型需要细节时调用 [`view_chat_image`](tools/image_understanding.py:11)，只认本会话账本里出现过的图片路径。当前模型自己能看图就直接返回图片本体，不能看图才转成文字描述。不要把 `generate_captions_for_chat()` 当成现行自动转述入口。
 
 ## 场景化导航
 

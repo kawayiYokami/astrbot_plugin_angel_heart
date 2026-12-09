@@ -1152,27 +1152,40 @@ class ConversationLedger:
             return True
         return "image" in modalities
 
-    @staticmethod
-    def _build_image_content_result(raw_image_data: bytes):
-        """把原始图片字节封装成可直接交给多模态模型的内容结果。"""
+    # Provider 普遍接受的图片格式。不在表里的格式不能凭空贴一个 MIME 发出去
+    # （字节是 AVIF、标签写 PNG，服务端解析失败同样是 400），得按真实内容重编码。
+    _INLINE_IMAGE_MIME = {
+        "JPEG": "image/jpeg",
+        "PNG": "image/png",
+        "WEBP": "image/webp",
+        "GIF": "image/gif",
+    }
+
+    @classmethod
+    def _build_image_content_result(cls, raw_image_data: bytes):
+        """把原始图片字节封装成可直接交给多模态模型的内容结果。
+
+        MIME 必须与字节一致：白名单外的格式真实转码成 PNG，解不开的返回 None，
+        由调用方给出失败说明——坏图不发出去。
+        """
         try:
             with Image.open(io.BytesIO(raw_image_data)) as img:
-                image_format = (img.format or "PNG").upper()
-        except Exception:
-            image_format = "PNG"
-        mime_type = {
-            "JPEG": "image/jpeg",
-            "PNG": "image/png",
-            "WEBP": "image/webp",
-            "GIF": "image/gif",
-            "BMP": "image/bmp",
-        }.get(image_format, "image/png")
+                image_format = (img.format or "").upper()
+                mime_type = cls._INLINE_IMAGE_MIME.get(image_format)
+                if mime_type is None:
+                    buffer = io.BytesIO()
+                    img.convert("RGBA").save(buffer, format="PNG")
+                    raw_image_data = buffer.getvalue()
+                    mime_type = "image/png"
+        except Exception as exc:
+            logger.warning(f"AngelHeart: 看图工具无法解码图片: {exc}")
+            return None
         encoded = base64.b64encode(raw_image_data).decode("utf-8")
         return CallToolResult(
             content=[ImageContent(type="image", data=encoded, mimeType=mime_type)]
         )
 
-    async def view_group_chat_image(
+    async def view_chat_image(
         self,
         chat_id: str,
         path: str,
@@ -1180,25 +1193,41 @@ class ConversationLedger:
         caption_provider_id: str = "",
         astr_context=None,
     ):
-        """查看本群聊聊天记录中出现过的图片。
+        """查看本会话聊天记录中出现过的图片。
 
         只接受本会话账本里登记过的图片引用。当前模型能看图时直接交回图片本体，
         不能看图时退化为文字描述。
         """
         if not isinstance(path, str) or not path.strip():
-            return "查看失败：path 不能为空。"
+            return (
+                "拒绝：path 为空。需要填本会话图片记录里的完整路径，"
+                "例如 [Image Ref 1] 后面那一行。"
+            )
         path = path.strip()
         if self._normalize_image_ref(path) not in self._collect_chat_image_refs(
             chat_id
         ):
-            return "查看失败：只能查看本群聊聊天记录里出现过的图片。"
+            return (
+                "拒绝：这条路径不在本会话的图片记录里。只能查当前会话历史消息"
+                "或当前消息中出现过的图，其它会话的缓存路径、自己拼出的路径都算越界。"
+                "改用记录里已有的文字描述；确实需要这张图，就请用户重发一次。"
+            )
 
         raw_image_data = await self._load_image_bytes(path)
         if not raw_image_data:
-            return "查看失败：无法读取图片内容。"
+            return (
+                "读取失败：文件不存在或读不出来，这张图的缓存可能已被清理。"
+                "改用记录里已有的文字描述；确实需要这张图，就请用户重发一次。"
+            )
 
         if self._current_model_can_see_images(chat_id, astr_context):
-            return self._build_image_content_result(raw_image_data)
+            image_result = self._build_image_content_result(raw_image_data)
+            if image_result is None:
+                return (
+                    "读取失败：文件内容不是有效图片，可能已损坏。"
+                    "改用记录里已有的文字描述；确实需要这张图，就请用户重发一次。"
+                )
+            return image_result
 
         return await self.describe_image(
             chat_id=chat_id,
