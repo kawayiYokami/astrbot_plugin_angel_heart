@@ -10,7 +10,11 @@ def test_image_tool_keeps_registered_schema():
     tool = AngelDescribeImageTool()
 
     assert tool.name == "angel_describe_image"
-    assert tool.description == "解析图片内容；当 astrbot_file_read_tool 读取不了图片时使用。"
+    assert tool.description == (
+        "查看聊天记录或当前消息里某张图片的内容；path 填 [Image Ref n] 后面的路径，"
+        "或当前消息里 [Image Attachment: path ...] 的路径；"
+        "有 astrbot_file_read_tool 且它能读出图片时优先用它。"
+    )
     assert tool.parameters == {
         "type": "object",
         "properties": {
