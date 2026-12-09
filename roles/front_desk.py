@@ -37,6 +37,7 @@ from ..core.utils.reply_metadata import (
     build_quote_excerpt,
     normalize_reference_id,
     normalize_reply_targets,
+    prune_visible_quote_excerpts,
 )
 from ..core.utils.message_hits import (
     build_message_metadata,
@@ -568,14 +569,13 @@ class FrontDesk:
         )
         if reply_targets:
             new_message["reply_to_message_ids"] = reply_targets
-            # 目标不在账本里（引用助理自己的话：助理消息没有 QQ 消息 ID；或引用早于
-            # 上下文的消息）时，模型凭 ID 找不到原文，存一行摘要；在账本里就只给 ID。
+            # 被引用的消息模型不一定能按 ID 找到（引用助理自己的话：助理消息不渲染
+            # 编号；或目标早于上下文、之后被整理掉），总是存一行摘要；目标在最终
+            # 上下文里可按 ID 找到时，请求重建再把它去掉（prune_visible_quote_excerpts）。
             excerpts = {}
             for component in reply_components:
                 target = normalize_reference_id(getattr(component, "id", None))
                 if not target or target not in reply_targets or target in excerpts:
-                    continue
-                if self.context.conversation_ledger.has_message_id(chat_id, target):
                     continue
                 excerpt = build_quote_excerpt(
                     getattr(component, "sender_nickname", ""),
@@ -2820,6 +2820,10 @@ class FrontDesk:
             mark_prompt_rewrite_flag(event, False, chat_id)
             return
         recent_dialogue, historical_context, _ = conv
+        # 引用摘要只给按 ID 找不到目标的消息看，目标就在这次上下文里的去掉
+        pruned = prune_visible_quote_excerpts(historical_context + recent_dialogue)
+        historical_context = pruned[: len(historical_context)]
+        recent_dialogue = pruned[len(historical_context) :]
         if not recent_dialogue and not historical_context:
             logger.debug(f"AngelHeart[{chat_id}]: 暂无可用上下文，跳过重构。")
             mark_prompt_rewrite_flag(event, False, chat_id)
