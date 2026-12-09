@@ -234,3 +234,62 @@ def test_extract_completed_agent_messages_drops_leading_orphan_tool_result():
     # 这条回执的调用不在切片内，必须丢弃，否则账本里就是一条无主回执。
     assert [message.role for message in extracted] == ["assistant"]
     assert extracted[0].content[0].model_dump() == {"type": "text", "text": "后一条回答"}
+
+
+def test_extract_completed_agent_messages_survives_mid_turn_compaction():
+    """AstrBot 在一轮中途压缩上下文后，messages 比请求基线短得多，本轮回复仍要进账本。"""
+    provider_request = SimpleNamespace(
+        contexts=[{"role": "user", "content": f"历史 {i}"} for i in range(150)],
+        prompt="@泡泡 翻译",
+        image_urls=["/tmp/current.png"],
+        audio_urls=[],
+        extra_user_content_parts=[],
+        system_prompt="人格",
+    )
+    current = DummyMessage(
+        role="user",
+        content=[
+            DummyPart({"type": "text", "text": "@泡泡 翻译"}),
+            DummyPart({"type": "text", "text": "<system_reminder>时间</system_reminder>"}),
+        ],
+    )
+    # 压缩后：system + 摘要往来 + 最近一轮（本轮用户消息原样保留）
+    messages = [
+        DummyMessage(role="system", content="人格"),
+        DummyMessage(role="user", content="历史摘要"),
+        DummyMessage(role="assistant", content="Acknowledged."),
+        DummyMessage(role="user", content="@泡泡 翻译"),  # 历史里同文的旧消息
+        DummyMessage(role="assistant", content="旧回答"),
+        current,
+        DummyMessage(role="assistant", tool_calls=[DummyPart({"id": "call_1"})], content=[]),
+        DummyMessage(role="tool", content="工具结果", tool_call_id="call_1"),
+        DummyMessage(role="assistant", content=[DummyPart({"type": "text", "text": "译文"})]),
+    ]
+
+    extracted = extract_completed_agent_messages(messages, provider_request)
+
+    assert [message.role for message in extracted] == ["assistant", "tool", "assistant"]
+    assert extracted[-1].content[0].model_dump() == {"type": "text", "text": "译文"}
+
+
+def test_extract_completed_agent_messages_after_compaction_without_prompt_text():
+    """纯图片消息没有正文可锚定，压缩后从最后一条用户消息之后切。"""
+    provider_request = SimpleNamespace(
+        contexts=[{"role": "user", "content": f"历史 {i}"} for i in range(150)],
+        prompt="",
+        image_urls=["/tmp/current.png"],
+        audio_urls=[],
+        extra_user_content_parts=[],
+        system_prompt="",
+    )
+    messages = [
+        DummyMessage(role="user", content="历史摘要"),
+        DummyMessage(role="assistant", content="Acknowledged."),
+        DummyMessage(role="user", content=[DummyPart({"type": "text", "text": "[图片]"})]),
+        DummyMessage(role="assistant", content=[DummyPart({"type": "text", "text": "看到了"})]),
+    ]
+
+    extracted = extract_completed_agent_messages(messages, provider_request)
+
+    assert [message.role for message in extracted] == ["assistant"]
+    assert extracted[0].content[0].model_dump() == {"type": "text", "text": "看到了"}

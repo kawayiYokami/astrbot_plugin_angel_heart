@@ -345,20 +345,80 @@ def estimate_provider_request_baseline_count(provider_request: Any) -> int:
     return baseline_count
 
 
+def _first_text(content: Any) -> str | None:
+    if isinstance(content, str):
+        return content
+    if not isinstance(content, list) or not content:
+        return None
+    part = content[0]
+    if isinstance(part, dict):
+        payload = part
+    elif hasattr(part, "model_dump"):
+        payload = part.model_dump()
+    else:
+        payload = {"type": getattr(part, "type", None), "text": getattr(part, "text", None)}
+    if payload.get("type") != "text":
+        return None
+    text = payload.get("text")
+    return text if isinstance(text, str) else None
+
+
+def _find_current_request_index(
+    messages: list[Any], provider_request: Any
+) -> int | None:
+    """本轮用户消息在 messages 中的位置；``req.prompt`` 为空时返回 None。
+
+    AstrBot 组装本轮用户消息时把 ``req.prompt`` 放在第一个文本块，从后往前找
+    最近的一条，避开历史里内容相同的旧消息。
+    """
+    prompt = getattr(provider_request, "prompt", None)
+    if not isinstance(prompt, str) or not prompt.strip():
+        return None
+    for idx in range(len(messages) - 1, -1, -1):
+        message = messages[idx]
+        if getattr(message, "role", None) != "user":
+            continue
+        if _first_text(getattr(message, "content", None)) == prompt:
+            return idx
+    return None
+
+
 def extract_completed_agent_messages(
     messages: list[Any] | None,
     provider_request: Any,
 ) -> list[Any]:
-    """从 run_context.messages 中切出本次事件新增的 assistant/tool 闭合链。"""
+    """从 run_context.messages 中切出本次事件新增的 assistant/tool 闭合链。
+
+    切片起点优先锚定本轮的用户消息（首个文本块等于 ``req.prompt``），其后的
+    assistant/tool 就是本轮新增的。不能只按请求基线长度切：AstrBot 在一轮中途
+    做上下文压缩时会把 messages 缩成「摘要 + 最近几轮」，长度远小于基线，按长度
+    切出来是空的，这一轮的回复就不进账本，下一轮模型看不到自己说过的话。压缩会
+    原样保留最新一轮，所以本轮的用户消息还在。
+    """
     all_messages = list(messages or [])
     if not all_messages:
         return []
 
-    baseline_count = estimate_provider_request_baseline_count(provider_request)
-    baseline_count = max(0, min(baseline_count, len(all_messages)))
+    start = _find_current_request_index(all_messages, provider_request)
+    if start is not None:
+        start += 1
+    else:
+        baseline_count = estimate_provider_request_baseline_count(provider_request)
+        if baseline_count < len(all_messages):
+            start = max(0, baseline_count)
+        else:
+            # 没有可锚定的正文（如纯图片）且列表被压缩过：从最后一条用户消息之后切
+            start = next(
+                (
+                    idx + 1
+                    for idx in range(len(all_messages) - 1, -1, -1)
+                    if getattr(all_messages[idx], "role", None) == "user"
+                ),
+                len(all_messages),
+            )
 
     completed_messages = []
-    for message in all_messages[baseline_count:]:
+    for message in all_messages[start:]:
         role = getattr(message, "role", None)
         if role not in ("assistant", "tool"):
             continue
