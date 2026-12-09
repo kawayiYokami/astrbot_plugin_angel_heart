@@ -20,10 +20,16 @@ from typing import Any, Optional, Tuple
 # 只认正文开头的前缀标记。编号后面允许跟昵称等附加文字：
 # 模型看到消息头是 ``[#3 群友: 小白 (ID: ...)]21:05: 内容``，引用时常常把整段
 # 头搬进正文写成 ``[#3 小白]``。只要编号还能认出来，就按引用处理。
-PREFIX_MARKER_RE = re.compile(r"^\s*[\[【]\s*#\s*(\d+)[^\]】\n]{0,60}[\]】]\s*")
+PREFIX_MARKER_RE = re.compile(r"^\s*[\[【]\s*#\s*(\d+)([^\]】\n]{0,60})[\]】]")
 
-# 消息头里的时刻紧跟在方括号后面（``]21:07: 内容``）。只在标记已命中时剥。
-_TRAILING_TIME_RE = re.compile(r"^\d{1,2}:\d{2}(?::\d{2})?\s*(?:[:：]\s*)?")
+# 只有复制了完整发送者抬头时，才剥抬头后完整的时间字段。
+# 抬头可带渲染的绝对或相对时间，也兼容模型复制成紧接括号的时刻。
+_SENDER_ID_SUFFIX_RE = re.compile(r" \(ID: [^\r\n]+\)$")
+_HEADER_TIME_RE = re.compile(
+    r"^(?:\d{1,2}:\d{2}(?::\d{2})?"
+    r"| \((?:\d{4}-\d{2}-\d{2} \d{2}:\d{2}|刚刚|\d+(?:分钟|小时|天)前)\))"
+    r"[:：](?=\s|$)"
+)
 
 # 摘要消息不参与编号。账本是内存态，只认私聊产出的这一种 kind。
 _SUMMARY_KINDS = ("context_summary",)
@@ -62,9 +68,8 @@ def is_quotable_message(msg: Any) -> bool:
 def parse_prefix_marker(text: Any) -> Tuple[Optional[int], str]:
     """拆出正文开头的 ``[#n]``，返回 (编号, 剩余正文)。
 
-    编号后面跟昵称也认（``[#1290 莫娜酱]``、``【#1290 群友: 莫娜酱】``），紧跟着
-    的时刻也一起剥（``[#1290 群友: 莫娜酱 (ID: 1)]21:07: 内容``）：模型常把
-    渲染出来的消息头整段搬进正文，这些字对它没有意义，对群里更没有。
+    编号后面可以跟昵称。仅当完整发送者抬头后紧跟时间和分隔符时，才一起剥掉时间。
+    单独编号或昵称之后的时间属于正文。
     没有标记、编号不是正整数、或标记不在开头时返回 (None, 原文)。
     """
     source = _text_of(text)
@@ -80,8 +85,9 @@ def parse_prefix_marker(text: Any) -> Tuple[Optional[int], str]:
     if number <= 0:
         return None, source
     rest = source[match.end() :]
-    rest = _TRAILING_TIME_RE.sub("", rest, count=1)
-    return number, rest
+    if _SENDER_ID_SUFFIX_RE.search(match.group(2)):
+        rest = _HEADER_TIME_RE.sub("", rest, count=1)
+    return number, rest.lstrip()
 
 
 def strip_prefix_marker(text: Any) -> str:
