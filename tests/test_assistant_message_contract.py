@@ -234,3 +234,119 @@ def test_extract_completed_agent_messages_drops_leading_orphan_tool_result():
     # 这条回执的调用不在切片内，必须丢弃，否则账本里就是一条无主回执。
     assert [message.role for message in extracted] == ["assistant"]
     assert extracted[0].content[0].model_dump() == {"type": "text", "text": "后一条回答"}
+
+
+def test_extract_completed_agent_messages_survives_mid_turn_compaction():
+    """AstrBot 在一轮中途压缩上下文后，messages 比请求基线短得多，本轮回复仍要进账本。"""
+    provider_request = SimpleNamespace(
+        contexts=[{"role": "user", "content": f"历史 {i}"} for i in range(150)],
+        prompt="@泡泡 翻译",
+        image_urls=["/tmp/current.png"],
+        audio_urls=[],
+        extra_user_content_parts=[],
+        system_prompt="人格",
+    )
+    current = DummyMessage(
+        role="user",
+        content=[
+            DummyPart({"type": "text", "text": "@泡泡 翻译"}),
+            DummyPart({"type": "text", "text": "<system_reminder>时间</system_reminder>"}),
+        ],
+    )
+    # 压缩后：system + 摘要往来 + 最近一轮（本轮用户消息原样保留）
+    messages = [
+        DummyMessage(role="system", content="人格"),
+        DummyMessage(role="user", content="历史摘要"),
+        DummyMessage(role="assistant", content="Acknowledged."),
+        DummyMessage(role="user", content="@泡泡 翻译"),  # 历史里同文的旧消息
+        DummyMessage(role="assistant", content="旧回答"),
+        current,
+        DummyMessage(role="assistant", tool_calls=[DummyPart({"id": "call_1"})], content=[]),
+        DummyMessage(role="tool", content="工具结果", tool_call_id="call_1"),
+        DummyMessage(role="assistant", content=[DummyPart({"type": "text", "text": "译文"})]),
+    ]
+
+    extracted = extract_completed_agent_messages(messages, provider_request)
+
+    assert [message.role for message in extracted] == ["assistant", "tool", "assistant"]
+    assert extracted[-1].content[0].model_dump() == {"type": "text", "text": "译文"}
+
+
+def test_extract_completed_agent_messages_after_compaction_without_prompt_text():
+    """纯图片消息没有正文可锚定：锚定最后一条非续接的用户消息。
+
+    压缩后列表又长回基线以上，不能拿旧基线去切；工具返回的图片是续接的
+    user 消息，也不是本轮起点。
+    """
+    provider_request = SimpleNamespace(
+        contexts=[{"role": "user", "content": f"历史 {i}"} for i in range(6)],
+        prompt="",
+        image_urls=["/tmp/current.png"],
+        audio_urls=[],
+        extra_user_content_parts=[],
+        system_prompt="",
+    )
+    tool_image = DummyMessage(role="user", content=[DummyPart({"type": "image_url"})])
+    tool_image._turn_continuation = True
+    messages = [
+        DummyMessage(role="user", content="历史摘要"),
+        DummyMessage(role="assistant", content="Acknowledged."),
+        DummyMessage(role="user", content=[DummyPart({"type": "text", "text": "[图片]"})]),
+        DummyMessage(role="assistant", tool_calls=[DummyPart({"id": "call_1"})], content=[]),
+        DummyMessage(role="tool", content="截图", tool_call_id="call_1"),
+        tool_image,
+        DummyMessage(role="assistant", tool_calls=[DummyPart({"id": "call_2"})], content=[]),
+        DummyMessage(role="tool", content="搜索结果", tool_call_id="call_2"),
+        DummyMessage(role="assistant", content=[DummyPart({"type": "text", "text": "看到了"})]),
+    ]
+    # 长度 9 已超过基线 7，旧逻辑会从第 7 条切，丢掉前面两组工具记录
+    assert len(messages) > estimate_provider_request_baseline_count(provider_request)
+
+    extracted = extract_completed_agent_messages(messages, provider_request)
+
+    assert [message.role for message in extracted] == [
+        "assistant", "tool", "assistant", "tool", "assistant"
+    ]
+    assert extracted[-1].content[0].model_dump() == {"type": "text", "text": "看到了"}
+
+
+def test_extract_completed_agent_messages_ignores_same_text_follow_up():
+    """一轮中途的插话和本轮正文同文时，不能把插话当成本轮起点。"""
+    provider_request = SimpleNamespace(
+        contexts=[], prompt="继续", image_urls=[], audio_urls=[],
+        extra_user_content_parts=[], system_prompt="",
+    )
+    follow_up = DummyMessage(role="user", content=[DummyPart({"type": "text", "text": "继续"})])
+    follow_up._turn_continuation = True
+    messages = [
+        DummyMessage(role="user", content=[DummyPart({"type": "text", "text": "继续"})]),
+        DummyMessage(role="assistant", tool_calls=[DummyPart({"id": "call_1"})], content=[]),
+        DummyMessage(role="tool", content="结果", tool_call_id="call_1"),
+        follow_up,
+        DummyMessage(role="assistant", content="好的"),
+    ]
+
+    extracted = extract_completed_agent_messages(messages, provider_request)
+
+    assert [message.role for message in extracted] == ["assistant", "tool", "assistant"]
+
+
+def test_extract_completed_agent_messages_skips_compression_ack():
+    """本轮用户消息被一起压进摘要时，压缩器的固定确认语不能当成助理的话入账。"""
+    provider_request = SimpleNamespace(
+        contexts=[{"role": "user", "content": "历史"}], prompt="查一下",
+        image_urls=[], audio_urls=[], extra_user_content_parts=[], system_prompt="",
+    )
+    messages = [
+        DummyMessage(role="user", content="Our previous history conversation summary: ……"),
+        DummyMessage(
+            role="assistant",
+            content="Acknowledged the summary of our previous conversation history.",
+        ),
+        DummyMessage(role="assistant", content=[DummyPart({"type": "text", "text": "查到了"})]),
+    ]
+
+    extracted = extract_completed_agent_messages(messages, provider_request)
+
+    assert len(extracted) == 1
+    assert extracted[0].content[0].model_dump() == {"type": "text", "text": "查到了"}
