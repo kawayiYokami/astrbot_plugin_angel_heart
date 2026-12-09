@@ -5,6 +5,7 @@ import aiohttp
 import io
 import base64
 import os
+import re
 from PIL import Image
 from pathlib import Path
 from typing import List, Dict, Optional, Tuple
@@ -20,6 +21,7 @@ from .utils.reply_metadata import (
 
 # 条件导入：当缺少astrbot依赖时使用Mock
 from astrbot.api import logger
+from mcp.types import CallToolResult, ImageContent
 
 
 class ConversationLedger:
@@ -1111,6 +1113,101 @@ class ConversationLedger:
 
         return ""
 
+    def _collect_chat_image_refs(self, chat_id: str) -> set[str]:
+        """收集本会话账本里出现过的图片引用，作为可查看范围。"""
+        ledger = self._get_or_create_ledger(chat_id)
+        refs = self._collect_message_image_refs(ledger.get("messages") or [])
+        return {self._normalize_image_ref(ref) for ref in refs if ref}
+
+    @staticmethod
+    def _normalize_image_ref(ref: str) -> str:
+        """把图片引用规范成可比较的键。"""
+        value = str(ref or "").strip()
+        if value.startswith("file://"):
+            parsed = urlparse(value)
+            value = unquote(parsed.path or "")
+            if os.name == "nt" and re.match(r"^/[A-Za-z]:", value):
+                value = value[1:]
+        if value.startswith(("http://", "https://", "data:")):
+            return value
+        try:
+            return os.path.normcase(os.path.realpath(value))
+        except OSError:
+            return os.path.normcase(os.path.normpath(value))
+
+    def _current_model_can_see_images(self, chat_id: str, astr_context) -> bool:
+        """当前会话使用的模型是否支持图片输入；未声明时按兼容策略视为支持。"""
+        try:
+            provider = astr_context.get_using_provider(chat_id)
+        except Exception:
+            return False
+        if not provider:
+            return False
+        config = getattr(provider, "provider_config", None) or {}
+        try:
+            modalities = config.get("modalities", None)
+        except AttributeError:
+            return False
+        if not modalities:
+            return True
+        return "image" in modalities
+
+    @staticmethod
+    def _build_image_content_result(raw_image_data: bytes):
+        """把原始图片字节封装成可直接交给多模态模型的内容结果。"""
+        try:
+            with Image.open(io.BytesIO(raw_image_data)) as img:
+                image_format = (img.format or "PNG").upper()
+        except Exception:
+            image_format = "PNG"
+        mime_type = {
+            "JPEG": "image/jpeg",
+            "PNG": "image/png",
+            "WEBP": "image/webp",
+            "GIF": "image/gif",
+            "BMP": "image/bmp",
+        }.get(image_format, "image/png")
+        encoded = base64.b64encode(raw_image_data).decode("utf-8")
+        return CallToolResult(
+            content=[ImageContent(type="image", data=encoded, mimeType=mime_type)]
+        )
+
+    async def view_group_chat_image(
+        self,
+        chat_id: str,
+        path: str,
+        focus: str = "",
+        caption_provider_id: str = "",
+        astr_context=None,
+    ):
+        """查看本群聊聊天记录中出现过的图片。
+
+        只接受本会话账本里登记过的图片引用。当前模型能看图时直接交回图片本体，
+        不能看图时退化为文字描述。
+        """
+        if not isinstance(path, str) or not path.strip():
+            return "查看失败：path 不能为空。"
+        path = path.strip()
+        if self._normalize_image_ref(path) not in self._collect_chat_image_refs(
+            chat_id
+        ):
+            return "查看失败：只能查看本群聊聊天记录里出现过的图片。"
+
+        raw_image_data = await self._load_image_bytes(path)
+        if not raw_image_data:
+            return "查看失败：无法读取图片内容。"
+
+        if self._current_model_can_see_images(chat_id, astr_context):
+            return self._build_image_content_result(raw_image_data)
+
+        return await self.describe_image(
+            chat_id=chat_id,
+            path=path,
+            focus=(focus or "").strip() or "描述这张图片的主要内容",
+            caption_provider_id=caption_provider_id,
+            astr_context=astr_context,
+        )
+
     async def describe_image(
         self,
         chat_id: str,
@@ -1121,10 +1218,8 @@ class ConversationLedger:
     ) -> str:
         """针对单张图片，按关注点返回文字理解结果。
 
-        路径不做账本白名单限制：工具注册在 AstrBot 全局工具列表，
-        外部 Agent 会话可见的是 AstrBot 自己的 media/temp 路径体系，
-        账本校验会把合法调用全部拦死。路径合法性由
-        ``_load_image_bytes`` 内部的协议白名单、敏感路径拦截、
+        只作为模型不能看图时的兜底路径使用，调用方已先行校验路径出自本会话账本。
+        路径合法性由 ``_load_image_bytes`` 内部的协议白名单、敏感路径拦截、
         大小限制与存在性检查兜底。
         """
         if not isinstance(path, str) or not path.strip():

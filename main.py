@@ -43,7 +43,7 @@ from .core.utils.message_utils import (
 from .core.angel_heart_context import AngelHeartContext
 from .core.chat_profile import ChatProfileStore
 from .core.runtime_task_tracker import RuntimeTaskTracker, track_runtime_handler
-from .tools.image_understanding import AngelDescribeImageTool
+from .tools.image_understanding import AngelViewGroupChatImageTool
 from .core.long_image_render import render_long_text_image
 from .core.font_manager import ensure_fonts, shutdown_fonts
 
