@@ -31,13 +31,13 @@ AngelHeart 在 `@filter.on_llm_request` 拦截已预填充的 `ProviderRequest`�
 
 按 Provider `modalities` 处理：
 
-- 不支持 `image`：清空 `req.image_urls`，并过滤上下文中的图片块。主模型需要某张图细节时，再调用 `angel_describe_image`。
+- 不支持 `image`：清空 `req.image_urls`，并过滤上下文中的图片块。主模型需要某张图细节时，再调用 `view_chat_image`。
 - 支持 `image`，或未声明 / 空列表：
   - **当前消息自己的图**：走 AstrBot 原生 `req.image_urls`，由各 Provider 的 `assemble_context` 读成 base64。AngelHeart 会把附件路径换成账本缓存路径，避免引用已失效的临时文件。
-  - **当前消息之前最近 7 条群友消息里的图**（`RECENT_IMAGE_MESSAGE_LIMIT`，助理和工具记录不占名额）：留在原消息里，由插件自己读成 data URI，格式收敛到 png / jpeg / webp / gif，其余重编码成 webp（`core/utils/image_inline.py`）。读不出、解不开、超过 5 MB 的直接拿掉，只留路径行。不交给上游解析本地路径：AstrBot 的 Anthropic 适配器转换历史时只认 data URI，其余直接丢弃；OpenAI 兼容接口收到本地路径会 400，坏块留在会话里每轮都失败（#104）。
-  - **更早的图**：不带本体，只留 `[Image Ref n] 路径` 行，主模型需要时调用 `angel_describe_image`。图片数量因此有上限（#51）。
+  - **当前消息之前最近 7 条群友消息里的图**（`RECENT_IMAGE_MESSAGE_LIMIT`，助理和工具记录不占名额）：留在原消息里，由插件自己读成 data URI，格式收敛到 png / jpeg / webp / gif，其余重编码成 webp（`core/utils/image_inline.py`）。最长边超过 2000 的缩边重编码，按 base64 之后的长度判 5 MB；读不出、解不开、收敛不下来的直接拿掉，只留路径行。本轮防抖窗口里的消息和最近 7 条取并集。不交给上游解析本地路径：AstrBot 的 Anthropic 适配器转换历史时只认 data URI，其余直接丢弃；OpenAI 兼容接口收到本地路径会 400，坏块留在会话里每轮都失败（#104）。
+  - **更早的图**：不带本体，只留 `[Image Ref n] 路径` 行，主模型需要时调用 `view_chat_image`。图片数量因此有上限（#51）。
 
-防抖窗口只决定把哪些消息攒成一批交给秘书、哪一条作为当前消息放行，不决定图片是否可见。历史图片不再挂到当前这一轮的附件上（以前防抖窗口里的非当前图片会通过 `extra_user_content_parts` 再附一遍，和历史里的重复，而且位置会让模型以为是当前发言人发的）。
+防抖窗口本身只决定把哪些消息攒成一批交给秘书、哪一条作为当前消息放行；请求重建借用它的起止边界，窗口宽于 7 条时窗口里的图也保留本体。历史图片不再挂到当前这一轮的附件上（以前防抖窗口里的非当前图片会通过 `extra_user_content_parts` 再附一遍，和历史里的重复，而且位置会让模型以为是当前发言人发的）。
 
 `image_caption_provider_id` 只供按需图片工具使用，不会自动为每张图生成描述。
 

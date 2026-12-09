@@ -43,7 +43,7 @@ from .core.utils.message_utils import (
 from .core.angel_heart_context import AngelHeartContext
 from .core.chat_profile import ChatProfileStore
 from .core.runtime_task_tracker import RuntimeTaskTracker, track_runtime_handler
-from .tools.image_understanding import AngelDescribeImageTool
+from .tools.image_understanding import AngelViewChatImageTool
 from .core.long_image_render import render_long_text_image
 from .core.font_manager import ensure_fonts, shutdown_fonts
 
@@ -113,7 +113,7 @@ class AngelHeartPlugin(Star):
         # -- 创建 AngelHeartContext 全局上下文（包含 ConversationLedger）--
         self.angel_context = AngelHeartContext(self.config_manager, self.context, plugin_data_dir)
         self.context.add_llm_tools(
-            AngelDescribeImageTool(
+            AngelViewChatImageTool(
                 conversation_ledger=self.angel_context.conversation_ledger,
                 config_manager=self.config_manager,
                 astr_context=self.context,

@@ -69,7 +69,7 @@ PROMPT_REWRITTEN_KEY = "angelheart_prompt_rewritten"
 #     拿掉只留路径行（core/utils/image_inline.py）。不能交给上游：AstrBot 的 Anthropic 适配器
 #     转换历史时只认 data URI，其余直接丢弃；OpenAI 兼容适配器读不出本地文件时
 #     把路径原样发出去，服务商回 400，坏块留在会话里每轮都炸（#104）。
-#   - 更早的图：只留 [Image Ref n] 路径行，模型需要时调 angel_describe_image。
+#   - 更早的图：只留 [Image Ref n] 路径行，模型需要时调 view_chat_image。
 #     图片数量因此有上限（#51），历史前缀也只在这条边界上变化，前面的缓存不受影响。
 RECENT_IMAGE_MESSAGE_LIMIT = 7
 

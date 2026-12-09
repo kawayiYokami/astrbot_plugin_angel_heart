@@ -345,22 +345,99 @@ def estimate_provider_request_baseline_count(provider_request: Any) -> int:
     return baseline_count
 
 
+def _first_text(content: Any) -> str | None:
+    if isinstance(content, str):
+        return content
+    if not isinstance(content, list) or not content:
+        return None
+    part = content[0]
+    if isinstance(part, dict):
+        payload = part
+    elif hasattr(part, "model_dump"):
+        payload = part.model_dump()
+    else:
+        payload = {"type": getattr(part, "type", None), "text": getattr(part, "text", None)}
+    if payload.get("type") != "text":
+        return None
+    text = payload.get("text")
+    return text if isinstance(text, str) else None
+
+
+# AstrBot LLMSummaryCompressor 压缩后插在摘要后面的固定确认语，不是助理说的话。
+_COMPRESSION_ACK_TEXT = "Acknowledged the summary of our previous conversation history."
+
+
+def _find_current_request_index(
+    messages: list[Any], provider_request: Any
+) -> int | None:
+    """本轮用户消息在 messages 中的位置；``req.prompt`` 为空时返回 None。
+
+    AstrBot 组装本轮用户消息时把 ``req.prompt`` 放在第一个文本块，从后往前找
+    最近的一条，避开历史里内容相同的旧消息；一轮中途追加的续接消息（插话可能和
+    本轮正文同文）不算。
+    """
+    prompt = getattr(provider_request, "prompt", None)
+    if not isinstance(prompt, str) or not prompt.strip():
+        return None
+    for idx in range(len(messages) - 1, -1, -1):
+        message = messages[idx]
+        if getattr(message, "role", None) != "user" or getattr(
+            message, "_turn_continuation", False
+        ):
+            continue
+        if _first_text(getattr(message, "content", None)) == prompt:
+            return idx
+    return None
+
+
 def extract_completed_agent_messages(
     messages: list[Any] | None,
     provider_request: Any,
 ) -> list[Any]:
-    """从 run_context.messages 中切出本次事件新增的 assistant/tool 闭合链。"""
+    """从 run_context.messages 中切出本次事件新增的 assistant/tool 闭合链。
+
+    切片起点优先锚定本轮的用户消息（首个文本块等于 ``req.prompt``），其后的
+    assistant/tool 就是本轮新增的。不能只按请求基线长度切：AstrBot 在一轮中途
+    做上下文压缩时会把 messages 缩成「摘要 + 最近几轮」，长度远小于基线，按长度
+    切出来是空的，这一轮的回复就不进账本，下一轮模型看不到自己说过的话。压缩会
+    原样保留最新一轮，所以本轮的用户消息还在。
+
+    ``req.prompt`` 为空（纯图片等）时，锚定最后一条不是「本轮续接」的用户消息：
+    AstrBot 在一轮中途追加的用户消息（工具返回的图片、插话、步数提醒）都带
+    ``_turn_continuation``，不是本轮的起点。不用最终列表长度去猜基线还有没有效：
+    压缩后列表会继续增长，长度重新超过基线不代表没压缩过。
+    """
     all_messages = list(messages or [])
     if not all_messages:
         return []
 
-    baseline_count = estimate_provider_request_baseline_count(provider_request)
-    baseline_count = max(0, min(baseline_count, len(all_messages)))
+    anchor = _find_current_request_index(all_messages, provider_request)
+    if anchor is None:
+        anchor = next(
+            (
+                idx
+                for idx in range(len(all_messages) - 1, -1, -1)
+                if getattr(all_messages[idx], "role", None) == "user"
+                and not getattr(all_messages[idx], "_turn_continuation", False)
+            ),
+            None,
+        )
+    if anchor is not None:
+        start = anchor + 1
+    else:
+        # 列表里没有任何本轮用户消息，只能按请求基线长度切
+        baseline_count = estimate_provider_request_baseline_count(provider_request)
+        start = max(0, min(baseline_count, len(all_messages)))
 
     completed_messages = []
-    for message in all_messages[baseline_count:]:
+    for message in all_messages[start:]:
         role = getattr(message, "role", None)
         if role not in ("assistant", "tool"):
+            continue
+        if role == "assistant" and _first_text(
+            getattr(message, "content", None)
+        ) == _COMPRESSION_ACK_TEXT:
+            # 本轮用户消息被一起压进摘要时，锚点落在摘要上，跳过压缩器的确认语
             continue
         if role == "tool" and not completed_messages:
             # 切片起点落在工具链中间：这条回执的调用不在本次切片里，
