@@ -16,7 +16,8 @@ class AngelDescribeImageTool(FunctionTool):
     astr_context: Any = field(repr=False, default=None)
     name: str = "angel_describe_image"
     description: str = (
-        "查看聊天记录里某张图片的内容，path 填 [Image Ref n] 后面的路径；"
+        "查看聊天记录或当前消息里某张图片的内容；path 填 [Image Ref n] 后面的路径，"
+        "或当前消息里 [Image Attachment: path ...] 的路径；"
         "有 astrbot_file_read_tool 且它能读出图片时优先用它。"
     )
     parameters: dict = field(
