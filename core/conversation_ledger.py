@@ -21,6 +21,7 @@ from .utils.reply_metadata import (
 
 # 条件导入：当缺少astrbot依赖时使用Mock
 from astrbot.api import logger
+from astrbot.api.provider import Provider
 from mcp.types import CallToolResult, ImageContent
 
 
@@ -1135,10 +1136,16 @@ class ConversationLedger:
         except OSError:
             return os.path.normcase(os.path.normpath(value))
 
-    def _current_model_can_see_images(self, chat_id: str, astr_context) -> bool:
-        """当前会话使用的模型是否支持图片输入；未声明时按兼容策略视为支持。"""
+    def _current_model_can_see_images(
+        self, chat_id: str, astr_context, selected_provider_id: str | None = None
+    ) -> bool:
+        """检查本次请求选择的模型，找不到时使用会话模型。"""
         try:
-            provider = astr_context.get_using_provider(chat_id)
+            provider = None
+            if isinstance(selected_provider_id, str) and selected_provider_id:
+                provider = astr_context.get_provider_by_id(selected_provider_id)
+            if not isinstance(provider, Provider):
+                provider = astr_context.get_using_provider(chat_id)
         except Exception:
             return False
         if not provider:
@@ -1192,6 +1199,7 @@ class ConversationLedger:
         focus: str = "",
         caption_provider_id: str = "",
         astr_context=None,
+        selected_provider_id: str | None = None,
     ):
         """查看本会话聊天记录中出现过的图片。
 
@@ -1220,7 +1228,9 @@ class ConversationLedger:
                 "改用记录里已有的文字描述；确实需要这张图，就请用户重发一次。"
             )
 
-        if self._current_model_can_see_images(chat_id, astr_context):
+        if self._current_model_can_see_images(
+            chat_id, astr_context, selected_provider_id
+        ):
             image_result = self._build_image_content_result(raw_image_data)
             if image_result is None:
                 return (

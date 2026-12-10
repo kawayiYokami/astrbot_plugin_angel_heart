@@ -64,4 +64,5 @@ class AngelViewChatImageTool(FunctionTool):
             focus=focus,
             caption_provider_id=self.config_manager.image_caption_provider_id,
             astr_context=self.astr_context,
+            selected_provider_id=event.get_extra("selected_provider"),
         )

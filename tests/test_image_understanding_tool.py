@@ -57,7 +57,10 @@ def test_image_tool_passes_current_event_dependencies_to_ledger():
 
     result = asyncio.run(
         tool.run(
-            SimpleNamespace(unified_msg_origin="aiocqhttp:GroupMessage:10000"),
+            SimpleNamespace(
+                unified_msg_origin="synthetic:GroupMessage:fixture",
+                get_extra={"selected_provider": "request-model"}.get,
+            ),
             path="file:///tmp/ledger-image.png",
             focus="读取右下角文字",
         )
@@ -66,10 +69,11 @@ def test_image_tool_passes_current_event_dependencies_to_ledger():
     assert result == "图片描述"
     assert calls == [
         {
-            "chat_id": "aiocqhttp:GroupMessage:10000",
+            "chat_id": "synthetic:GroupMessage:fixture",
             "path": "file:///tmp/ledger-image.png",
             "focus": "读取右下角文字",
             "caption_provider_id": "vision",
             "astr_context": astr_context,
+            "selected_provider_id": "request-model",
         }
     ]

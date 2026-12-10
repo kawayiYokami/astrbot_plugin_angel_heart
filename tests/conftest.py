@@ -154,6 +154,10 @@ class Star:
         self.context = context
 
 
+class Provider:
+    pass
+
+
 class ProviderRequest:
     pass
 
@@ -209,6 +213,7 @@ astrbot_api_star_module.Star = Star
 astrbot_api_star_module.Context = Context
 astrbot_api_star_module.register = _noop_decorator
 
+astrbot_api_provider_module.Provider = Provider
 astrbot_api_provider_module.ProviderRequest = ProviderRequest
 astrbot_api_provider_module.LLMResponse = LLMResponse
 

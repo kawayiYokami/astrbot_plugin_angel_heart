@@ -3,8 +3,12 @@ from __future__ import annotations
 import asyncio
 import threading
 from types import SimpleNamespace
+from unittest.mock import AsyncMock, Mock
 
+import pytest
+from astrbot.api.provider import Provider
 from astrbot_plugin_angel_heart.core.conversation_ledger import ConversationLedger
+from astrbot_plugin_angel_heart.tools.image_understanding import AngelViewChatImageTool
 
 
 def _png_bytes() -> bytes:
@@ -142,6 +146,68 @@ def test_view_chat_image_returns_image_content_when_model_sees_images():
 
     assert result.content[0].type == "image"
     assert result.content[0].mimeType == "image/png"
+
+
+@pytest.mark.parametrize(
+    ("selected_type", "selected_modalities", "default_modalities", "returns_image"),
+    [
+        (Provider, ["text", "image"], ["text"], True),
+        (Provider, ["text"], ["text", "image"], False),
+        (None, None, ["text", "image"], True),
+        (SimpleNamespace, ["text", "image"], ["text"], False),
+    ],
+    ids=["selected-visual", "selected-text", "unknown-selection", "non-chat-selection"],
+)
+def test_view_chat_image_prefers_request_model_over_session_default(
+    selected_type, selected_modalities, default_modalities, returns_image
+):
+    chat_id = "synthetic:FriendMessage:fixture"
+    path = "file:///tmp/ledger-image.png"
+    ledger = _ledger_with_image(chat_id, path)
+    ledger._load_image_bytes = AsyncMock(return_value=_png_bytes())
+    ledger.describe_image = AsyncMock(return_value="图像转述")
+    selected_provider = None
+    if selected_type is not None:
+        selected_provider = Mock(spec=selected_type)
+        selected_provider.provider_config = {"modalities": selected_modalities}
+    default_provider = SimpleNamespace(
+        provider_config={"modalities": default_modalities}
+    )
+    context = SimpleNamespace(
+        get_provider_by_id=Mock(return_value=selected_provider),
+        get_using_provider=Mock(return_value=default_provider),
+    )
+    tool = AngelViewChatImageTool(
+        conversation_ledger=ledger,
+        config_manager=SimpleNamespace(image_caption_provider_id="caption-model"),
+        astr_context=context,
+    )
+    event = SimpleNamespace(
+        unified_msg_origin=chat_id,
+        get_extra={"selected_provider": "request-model"}.get,
+    )
+
+    result = asyncio.run(tool.run(event, path, focus="读取文字"))
+
+    if returns_image:
+        assert not isinstance(result, str)
+        assert result.content[0].type == "image"
+        assert result.content[0].mimeType == "image/png"
+        ledger.describe_image.assert_not_awaited()
+    else:
+        assert result == "图像转述"
+        ledger.describe_image.assert_awaited_once_with(
+            chat_id=chat_id,
+            path=path,
+            focus="读取文字",
+            caption_provider_id="caption-model",
+            astr_context=context,
+        )
+    context.get_provider_by_id.assert_called_once_with("request-model")
+    if selected_type is Provider:
+        context.get_using_provider.assert_not_called()
+    else:
+        context.get_using_provider.assert_called_once_with(chat_id)
 
 
 def test_view_chat_image_reencodes_unknown_format_so_mime_matches_bytes():
