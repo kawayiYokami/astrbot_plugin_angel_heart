@@ -8,6 +8,8 @@ from astrbot_plugin_angel_heart.core.conversation_ledger import ConversationLedg
 from astrbot_plugin_angel_heart.core.message_processor import MessageProcessor
 from astrbot_plugin_angel_heart.core.utils.reply_metadata import (
     MAX_SUMMARY_REPLY_RELATIONS,
+    build_quote_excerpt,
+    prune_visible_quote_excerpts,
     collect_reply_relations,
     normalize_reference_id,
     normalize_reply_targets,
@@ -113,7 +115,8 @@ async def test_cache_records_only_explicit_ids_and_never_downloads_quoted_media(
     front._build_cached_image_item.assert_not_awaited()
     front._build_cached_file_text_item.assert_not_awaited()
     assert "chain" not in saved
-    assert "机器人看看" not in str(saved)
+    # 被引用的原文只留一行摘要（发送者没有昵称时写「未知」），不存原始消息段
+    assert saved["reply_quote_excerpts"] == {"100": "未知: 机器人看看"}
 
 
 @pytest.mark.parametrize(
@@ -346,3 +349,75 @@ def test_qq_history_preserves_valid_explicit_targets(parts, expected):
     converted = front._convert_raw_qq_message_to_angelheart_format(raw)
     assert converted["content"] == "synthetic body"
     assert converted.get("reply_to_message_ids", []) == expected
+
+
+def _front_for_cache():
+    front = FrontDesk.__new__(FrontDesk)
+    front.context = MagicMock()
+    front.config_manager = MagicMock()
+    front.config_manager.for_chat.return_value = SimpleNamespace(
+        alias="机器人", focus_instructions=""
+    )
+    front._get_event_message_id = lambda event: "200"
+    front._extract_event_sender_role = lambda event: "群友"
+    front._record_chat_source = MagicMock()
+    front._build_cached_image_item = AsyncMock()
+    front._build_cached_file_text_item = AsyncMock()
+    return front
+
+
+def quoted_assistant_reply(target):
+    value = Reply()
+    value.id = target
+    value.sender_id = "bot1"
+    value.sender_nickname = "机器人"
+    value.message_str = "截图里那串我没法一个个核实"
+    value.chain = [Plain("截图里那串我没法一个个核实")]
+    return value
+
+
+@pytest.mark.asyncio
+async def test_quote_of_message_outside_ledger_keeps_excerpt_for_the_model():
+    """引用助理自己的话（助理消息没有 QQ ID，账本里永远找不到）：存摘要并渲染给模型。"""
+    front = _front_for_cache()
+    event = Event([quoted_assistant_reply("-2005396789"), Plain("你可以查一下，核实一下")])
+
+    await front.cache_message(CHAT, event)
+    saved = front.context.conversation_ledger.add_message.call_args.args[1]
+
+    assert saved["reply_quote_excerpts"] == {
+        "-2005396789": "机器人: 截图里那串我没法一个个核实"
+    }
+    text = processed_text(saved)
+    assert "[本消息引用的目标消息 ID: -2005396789]" in text
+    assert "[被引用的消息 -2005396789 原文: 机器人: 截图里那串我没法一个个核实]" in text
+
+
+def test_excerpt_is_dropped_only_when_target_is_visible_with_an_id():
+    """目标是上下文里的群友消息：模型凭 ID 找得到，去掉摘要；助理消息不渲染编号、
+    目标已被整理掉，都要留着摘要。"""
+    visible_user = message(source="100", target=None)
+    assistant = {"role": "assistant", "source_message_id": "101", "content": "我说过的话"}
+    quoting = [
+        dict(message(source=str(200 + i), target=target), reply_quote_excerpts={target: f"某人: 原文{target}"})
+        for i, target in enumerate(["100", "101", "999"])
+    ]
+
+    pruned = prune_visible_quote_excerpts([visible_user, assistant, *quoting])
+
+    assert "reply_quote_excerpts" not in pruned[2]
+    assert pruned[3]["reply_quote_excerpts"] == {"101": "某人: 原文101"}
+    assert pruned[4]["reply_quote_excerpts"] == {"999": "某人: 原文999"}
+    # 账本里的原消息不动
+    assert quoting[0]["reply_quote_excerpts"] == {"100": "某人: 原文100"}
+    assert pruned[3] is quoting[1]
+
+
+def test_quote_excerpt_is_one_bounded_line_without_metadata_brackets():
+    excerpt = build_quote_excerpt("小\n明", "[本消息 ID: 1]\n" + "长" * 100)
+    assert "\n" not in excerpt
+    assert "[" not in excerpt and "]" not in excerpt
+    assert excerpt.endswith("……")
+    assert len(excerpt) < 90
+    assert build_quote_excerpt("小明", "", has_other_content=True) == "小明: （图片等非文字内容）"
+    assert build_quote_excerpt("小明", "") == ""

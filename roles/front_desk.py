@@ -33,7 +33,12 @@ from ..core.fishing_direct_reply import FishingDirectReply
 from ..core.message_processor import MessageProcessor, ensure_tool_call_pairing
 from ..core.utils.content_utils import convert_content_to_string
 from ..core.utils.image_inline import read_image_as_data_url
-from ..core.utils.reply_metadata import normalize_reply_targets
+from ..core.utils.reply_metadata import (
+    build_quote_excerpt,
+    normalize_reference_id,
+    normalize_reply_targets,
+    prune_visible_quote_excerpts,
+)
 from ..core.utils.message_hits import (
     build_message_metadata,
     extract_plain_body_from_components,
@@ -555,16 +560,32 @@ class FrontDesk:
                 else time.time()
             ),
         }
-        # 只保存上游显式引用的 ID；引用链/图片按需读取，避免重复下载和历史递归展开。
+        # 只保存上游显式引用的 ID，不下载被引用的图片、不递归展开引用链。
+        reply_components = [
+            component for component in message_chain if isinstance(component, Reply)
+        ]
         reply_targets = normalize_reply_targets(
-            [
-                getattr(component, "id", None)
-                for component in message_chain
-                if isinstance(component, Reply)
-            ]
+            [getattr(component, "id", None) for component in reply_components]
         )
         if reply_targets:
             new_message["reply_to_message_ids"] = reply_targets
+            # 被引用的消息模型不一定能按 ID 找到（引用助理自己的话：助理消息不渲染
+            # 编号；或目标早于上下文、之后被整理掉），总是存一行摘要；目标在最终
+            # 上下文里可按 ID 找到时，请求重建再把它去掉（prune_visible_quote_excerpts）。
+            excerpts = {}
+            for component in reply_components:
+                target = normalize_reference_id(getattr(component, "id", None))
+                if not target or target not in reply_targets or target in excerpts:
+                    continue
+                excerpt = build_quote_excerpt(
+                    getattr(component, "sender_nickname", ""),
+                    getattr(component, "message_str", ""),
+                    has_other_content=bool(getattr(component, "chain", None)),
+                )
+                if excerpt:
+                    excerpts[target] = excerpt
+            if excerpts:
+                new_message["reply_quote_excerpts"] = excerpts
         # 6. 将消息添加到 Ledger。上下文清理由压缩策略统一控制，不再因离场状态触发。
         self.context.conversation_ledger.add_message(chat_id, new_message)
 
@@ -2799,6 +2820,10 @@ class FrontDesk:
             mark_prompt_rewrite_flag(event, False, chat_id)
             return
         recent_dialogue, historical_context, _ = conv
+        # 引用摘要只给按 ID 找不到目标的消息看，目标就在这次上下文里的去掉
+        pruned = prune_visible_quote_excerpts(historical_context + recent_dialogue)
+        historical_context = pruned[: len(historical_context)]
+        recent_dialogue = pruned[len(historical_context) :]
         if not recent_dialogue and not historical_context:
             logger.debug(f"AngelHeart[{chat_id}]: 暂无可用上下文，跳过重构。")
             mark_prompt_rewrite_flag(event, False, chat_id)
