@@ -18,6 +18,7 @@ from urllib.parse import unquote, urlparse
 
 from astrbot.api import logger
 from astrbot.api.event import AstrMessageEvent
+from astrbot.api.provider import Provider
 from astrbot.core.message.components import At, File, Image, Plain, Reply
 
 # 这几类组件本身就带着内容，主脑不会被核心当空消息跳过，无需补 message_str。
@@ -1839,21 +1840,22 @@ class FrontDesk:
         return self._config_manager
 
     def filter_images_for_provider(
-        self, chat_id: str, contexts: List[Dict]
+        self, chat_id: str, contexts: List[Dict], provider: Provider | None = None
     ) -> List[Dict]:
         """
         根据 Provider 的 modalities 配置过滤图片内容
 
         Args:
-            chat_id: 聊天ID，用于获取当前使用的 provider
+            chat_id: 聊天ID，用于获取会话默认 provider
             contexts: 消息上下文列表
+            provider: 本次请求选中的聊天 provider
 
         Returns:
             过滤后的消息上下文列表
         """
         try:
-            # 获取当前使用的 provider
-            provider = self.context.astr_context.get_using_provider(chat_id)
+            if provider is None:
+                provider = self.astr_context.get_using_provider(chat_id)
             if not provider:
                 logger.debug(
                     f"AngelHeart[{chat_id}]: 无法获取当前 provider，跳过图片过滤"
@@ -2372,10 +2374,23 @@ class FrontDesk:
         """兼容旧接口：is_processed 已退役，空操作。"""
         return
 
-    def _provider_supports_images(self, chat_id: str) -> bool:
-        """判断当前会话使用的主模型是否支持图片输入。"""
+    def _selected_chat_provider(self, event: AstrMessageEvent) -> Provider | None:
+        """读取本次选中的聊天模型，无有效选择时由调用方使用会话默认。"""
+        get_extra = getattr(event, "get_extra", None)
+        selected = get_extra("selected_provider") if callable(get_extra) else None
+        if isinstance(selected, str) and selected:
+            provider = self.astr_context.get_provider_by_id(selected)
+            if isinstance(provider, Provider):
+                return provider
+        return None
+
+    def _provider_supports_images(
+        self, chat_id: str, provider: Provider | None = None
+    ) -> bool:
+        """判断主模型是否支持图片输入。"""
         try:
-            provider = self.astr_context.get_using_provider(chat_id)
+            if provider is None:
+                provider = self.astr_context.get_using_provider(chat_id)
             if not provider:
                 return False
             provider_config = getattr(provider, "provider_config", {}) or {}
@@ -2387,9 +2402,11 @@ class FrontDesk:
             logger.debug(f"AngelHeart[{chat_id}]: 判断 Provider 图片能力失败: {e}")
             return False
 
-    def _should_preserve_current_image_urls(self, chat_id: str) -> bool:
+    def _should_preserve_current_image_urls(
+        self, chat_id: str, provider: Provider | None = None
+    ) -> bool:
         """主模型支持图片时，当前事件图片保持 AstrBot 原生传递。"""
-        return self._provider_supports_images(chat_id)
+        return self._provider_supports_images(chat_id, provider)
 
     def _build_contexts_with_processor(
         self,
@@ -2802,7 +2819,6 @@ class FrontDesk:
         should_mark_processed = False
         scene_hint = None
         scene_prompt = None
-        preserve_current_image_urls = self._should_preserve_current_image_urls(chat_id)
         manage_quote_target = bool(
             allow_quote_target
         ) and self._should_manage_quote_target(chat_id, event)
@@ -2894,7 +2910,13 @@ class FrontDesk:
             new_contexts.append(length_context)
 
         # 5. 根据 Provider 的 modalities 配置过滤图片内容
-        new_contexts = self.filter_images_for_provider(chat_id, new_contexts)
+        provider = self._selected_chat_provider(event)
+        preserve_current_image_urls = self._should_preserve_current_image_urls(
+            chat_id, provider=provider
+        )
+        new_contexts = self.filter_images_for_provider(
+            chat_id, new_contexts, provider=provider
+        )
 
         # 5.1 剔除本地文件已失效的图片块，避免本地路径透传给只认 base64/http 的上游
         new_contexts = self._strip_invalid_context_images(chat_id, new_contexts)
