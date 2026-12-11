@@ -20,7 +20,9 @@ def _front_desk():
     angel.astr_context = MagicMock()
     fd = FrontDesk(config, angel)
     fd._provider_supports_images = MagicMock(return_value=False)
-    fd.filter_images_for_provider = MagicMock(side_effect=lambda _chat_id, contexts: contexts)
+    fd.filter_images_for_provider = MagicMock(
+        side_effect=lambda _chat_id, contexts, **_kwargs: contexts
+    )
     return fd, angel
 
 

@@ -22,6 +22,8 @@ import os
 from types import SimpleNamespace
 from unittest.mock import MagicMock
 
+import pytest
+from astrbot.api.provider import Provider
 from PIL import Image
 
 from astrbot_plugin_angel_heart.core.utils import image_inline
@@ -119,7 +121,7 @@ def test_cached_result_follows_file_changes(tmp_path):
     assert _decoded(second).size == (8, 8)
 
 
-def _front_desk() -> FrontDesk:
+def _front_desk(*, mock_image_routing: bool = True) -> FrontDesk:
     config = MagicMock()
     config.for_chat.return_value = config
     config.alias = "fairy"
@@ -131,10 +133,11 @@ def _front_desk() -> FrontDesk:
     angel.work_ledger = WorkLedger()
     angel.astr_context = MagicMock()
     fd = FrontDesk(config, angel)
-    fd._provider_supports_images = MagicMock(return_value=True)
-    fd.filter_images_for_provider = MagicMock(
-        side_effect=lambda _chat_id, contexts: contexts
-    )
+    if mock_image_routing:
+        fd._provider_supports_images = MagicMock(return_value=True)
+        fd.filter_images_for_provider = MagicMock(
+            side_effect=lambda _chat_id, contexts, **_kwargs: contexts
+        )
     return fd
 
 
@@ -188,6 +191,68 @@ def _image_urls(message: dict) -> list[str]:
         for part in message["content"]
         if part.get("type") == "image_url"
     ]
+
+
+@pytest.mark.parametrize(
+    ("default_modalities", "selection", "keeps_images"),
+    [
+        (["text"], "vision", True),
+        (["text", "image"], "text", False),
+        (["text", "image"], "missing", True),
+        (["text"], "non-chat", False),
+        (["text", "image"], None, True),
+    ],
+)
+def test_rewrite_routes_images_for_selected_chat_provider(
+    tmp_path, default_modalities, selection, keeps_images
+):
+    fd = _front_desk(mock_image_routing=False)
+    vision = MagicMock(spec=Provider)
+    vision.provider_config = {"modalities": ["text", "image"]}
+    text = MagicMock(spec=Provider)
+    text.provider_config = {"modalities": ["text"]}
+    providers = {
+        "vision": vision,
+        "text": text,
+        "non-chat": SimpleNamespace(provider_config={"modalities": ["image"]}),
+    }
+    fd.astr_context.get_provider_by_id.side_effect = providers.get
+    fd.astr_context.get_using_provider.return_value = SimpleNamespace(
+        provider_config={"modalities": default_modalities}
+    )
+    earlier_image = _write_image(tmp_path, "earlier.png", "PNG")
+    current_image = _write_image(tmp_path, "current.png", "PNG")
+    event = _event("current")
+    if selection is not None:
+        event.set_extra("selected_provider", selection)
+    event.set_extra(
+        "angelheart_decision_context",
+        {
+            "recent_dialogue": [
+                _user("earlier", 1.0, "Earlier image", earlier_image),
+                _user("current", 2.0, "Current image", current_image),
+            ],
+            "historical_context": [],
+            "boundary_ts": 2.0,
+        },
+    )
+    req = SimpleNamespace(
+        contexts=[],
+        prompt="",
+        image_urls=[],
+        extra_user_content_parts=[],
+        system_prompt="",
+    )
+
+    asyncio.run(fd.rewrite_prompt_for_llm(CHAT_ID, event, req))
+
+    earlier_urls = _image_urls(_context_for(req, "Earlier image"))
+    expected = (
+        ([current_image], [read_image_as_data_url(earlier_image)])
+        if keeps_images
+        else ([], [])
+    )
+    assert (req.image_urls, earlier_urls) == expected
 
 
 def test_only_recent_seven_user_messages_keep_images_as_data_uri(tmp_path, monkeypatch):
