@@ -78,6 +78,55 @@ class TestSecretaryVsAssistant:
         finally:
             lg.close()
 
+    def test_boundary_keeps_own_reply_that_landed_after_it(self, tmp_path):
+        """上一轮生成期间进来的点名消息作边界时，仍要看到上一轮回复。
+
+        回复按完结瞬间落账，时间戳晚于这条点名；截掉它，本轮会把上一轮的问题再答一遍。
+        """
+        lg, _ = _ledger(tmp_path)
+        chat = "aiocqhttp:GroupMessage:10000"
+        base = time.time()
+        try:
+            lg.add_message(
+                chat, _msg("q1", "user", [{"type": "text", "text": "还有哪些常用的"}], base)
+            )
+            lg.add_message(
+                chat, _msg("q2", "user", [{"type": "text", "text": "为什么加 0"}], base + 1)
+            )
+            lg.add_messages(
+                chat,
+                [
+                    _msg(
+                        "",
+                        "assistant",
+                        "",
+                        base + 2,
+                        extra={"tool_calls": [{"id": "c1", "function": {"name": "qq_react"}}]},
+                    ),
+                    _msg("", "tool", "ok", base + 2.001, extra={"tool_call_id": "c1"}),
+                    _msg("", "assistant", "常用的有 0176、0177", base + 2.002),
+                ],
+            )
+            lg.add_message(
+                chat, _msg("q3", "user", [{"type": "text", "text": "边界之后"}], base + 3)
+            )
+
+            _, raw, _ = partition_dialogue_raw(lg, chat, "q2")
+            assert [m["role"] for m in raw] == [
+                "user",
+                "user",
+                "assistant",
+                "tool",
+                "assistant",
+            ]
+            assert raw[-1]["content"] == "常用的有 0176、0177"
+
+            _, secretary_view, _ = partition_dialogue(lg, chat, "q2")
+            assert [m.get("source_message_id") for m in secretary_view] == ["q1", "q2", ""]
+            assert secretary_view[-1]["content"] == "常用的有 0176、0177"
+        finally:
+            lg.close()
+
     def test_group_two_round_tool_traceable(self, tmp_path):
         """群聊两轮：上一轮 tool 链在下一轮 raw 可见，秘书不可见"""
         lg, _ = _ledger(tmp_path)

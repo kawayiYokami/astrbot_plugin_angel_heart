@@ -52,8 +52,8 @@ class FishingDirectReply:
             # 原子性说明（为何不做跨管理器联合 API）：
             # - 边界 ID 来自事件 extra（防抖调度时已固化），不是现场读取共享状态；
             # - 账本快照读取 get_all_messages 自带 _lock，且两行之间无 await，无竞态窗口；
-            # - 快照按边界 ID 包含式截断（_slice_messages_through_id），新入账消息也会被切掉，
-            #   不会出现"边界说 5、内容含 6"。
+            # - 快照按边界 ID 包含式截断（_slice_messages_through_id），新入账的群友消息也会被切掉，
+            #   不会出现"边界说 5、内容含 6"；只有助理自己晚落账的回复会留下。
             #
             # 边界消息为何不会被整理收掉：
             # - 整理（_rule_organize）只从最新消息往前保留预算内消息，旧消息才收进摘要；

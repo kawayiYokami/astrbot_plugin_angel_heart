@@ -74,13 +74,24 @@ def json_serialize_context(
 def _slice_messages_through_id(
     messages: List[Dict], boundary_message_id: str
 ) -> List[Dict]:
-    """按消息 ID 包含式截断；找不到明确边界时拒绝扩窗。"""
+    """按消息 ID 包含式截断；找不到明确边界时拒绝扩窗。
+
+    边界之后只放行助理自己的 assistant/tool 消息。助理回复按完结瞬间记时间，
+    上一轮还在生成时进来的群友消息会排在那轮回复前面；这条消息成为本轮边界时，
+    截掉后面的回复会让本轮看不到自己刚说过的话，把上一轮的问题再答一遍。
+    边界之后的群友消息仍然截掉。
+    """
     boundary_message_id = str(boundary_message_id or "")
     if not boundary_message_id:
         return messages
     for index, message in enumerate(messages):
         if str(message.get("source_message_id", "") or "") == boundary_message_id:
-            return messages[: index + 1]
+            late_own_messages = [
+                m
+                for m in messages[index + 1 :]
+                if m.get("role") in ("assistant", "tool")
+            ]
+            return messages[: index + 1] + late_own_messages
     logger.warning(f"上下文边界消息不存在: {boundary_message_id}")
     return []
 
