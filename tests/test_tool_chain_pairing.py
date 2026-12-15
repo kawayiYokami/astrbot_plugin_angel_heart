@@ -153,3 +153,25 @@ def test_multiple_calls_in_one_message_keep_order():
         "call_b",
         "call_a",
     ]
+
+
+def test_name_fallback_id_calls_are_not_dropped_as_duplicates():
+    """Gemini 没回 id 时 AstrBot 拿工具名兜底，同名两次调用不能判重复。"""
+    call = {
+        "role": "assistant",
+        "content": [],
+        "tool_calls": [
+            {
+                "id": "shell",
+                "type": "function",
+                "function": {"name": "shell", "arguments": "{}"},
+            }
+        ],
+    }
+    result_msg = {"role": "tool", "tool_call_id": "shell", "content": "ok"}
+    contexts = [call, result_msg, {"role": "user", "content": "间奏"}, call, result_msg]
+
+    result = ensure_tool_call_pairing(contexts)
+
+    assert sum(bool(item.get("tool_calls")) for item in result) == 2
+    assert _pairing_by_call(result) == {"shell": 2}

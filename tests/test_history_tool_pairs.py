@@ -8,6 +8,7 @@ import pytest
 from astrbot_plugin_angel_heart.core.config_manager import ConfigManager
 from astrbot_plugin_angel_heart.core.conversation_ledger import ConversationLedger
 from astrbot_plugin_angel_heart.core.utils.message_utils import (
+    drop_invalid_history_tool_blocks,
     normalize_history_tool_pairs,
     retain_complete_history_blocks,
 )
@@ -96,16 +97,14 @@ def test_cold_seed_token_cut_drops_result_when_its_call_does_not_fit():
     assert selected[0]["role"] == "user"
 
 
-def test_cold_seed_keeps_normal_chain_and_reasoning_when_whole_block_fits():
+def test_cold_seed_drops_tool_messages_and_keeps_plain_history():
     front = object.__new__(FrontDesk)
     call = _call()
     selected = front._convert_astrbot_history_to_angelheart_format(
         [call, _result(), *_users(3)], 19
     )
-    assert len(selected) == 5
-    assert selected[0]["tool_calls"] == call["tool_calls"]
-    assert selected[0]["content"] == call["content"]
-    assert selected[1]["tool_call_id"] == "synthetic-call"
+    assert [message["role"] for message in selected] == ["user", "user", "user"]
+    assert all("tool_calls" not in message for message in selected)
 
 
 def test_rule_tool_block_dropped_whole_when_budget_runs_out(ledger):
@@ -356,3 +355,103 @@ def test_upstream_pairing_boundary_preserves_incomplete_historical_facts():
     missing = front._ensure_tool_call_pairing("synthetic", [_call()])
     assert not any(item.get("tool_calls") or item["role"] == "tool" for item in missing)
     assert "no reply" not in str(missing)
+
+
+class _GeminiProvider:
+    provider_config = {"type": "googlegenai_chat_completion"}
+
+
+class _OpenAIProvider:
+    provider_config = {"type": "openai_chat_completion"}
+
+
+class _ProviderContext:
+    def __init__(self, provider):
+        self._provider = provider
+
+    def get_using_provider(self, chat_id):
+        return self._provider
+
+
+def _front_with_provider(provider):
+    front = FrontDesk.__new__(FrontDesk)
+    front.astr_context = _ProviderContext(provider)
+    return front
+
+
+def test_gemini_protocol_detected_from_provider_type():
+    assert _front_with_provider(_GeminiProvider())._is_gemini_protocol("synthetic") is True
+    assert _front_with_provider(_OpenAIProvider())._is_gemini_protocol("synthetic") is False
+    assert FrontDesk.__new__(FrontDesk)._is_gemini_protocol("synthetic") is False
+
+
+def test_gemini_drop_removes_orphan_result_without_text_conversion():
+    assert drop_invalid_history_tool_blocks([_result(text="synthetic orphan fact")]) == []
+
+
+def test_gemini_drop_keeps_first_real_duplicate_and_drops_later_block():
+    source = [
+        _call(1, "real-call"),
+        _result(2, "real-call"),
+        *_users(1, start=500),
+        _call(4, "real-call"),
+        _result(5, "real-call", text="synthetic later"),
+    ]
+    result = drop_invalid_history_tool_blocks(source)
+    assert sum(bool(message.get("tool_calls")) for message in result) == 1
+    assert sum(message["role"] == "tool" for message in result) == 1
+    assert "synthetic later" not in str(result)
+
+
+def test_gemini_drop_treats_name_fallback_id_as_no_id():
+    """同名工具的兜底 id 不算重复：两条顺序调用都保留。"""
+    first = _call(1, "synthetic_tool")
+    first["content"] = [{"type": "text", "text": "first"}]
+    second = _call(4, "synthetic_tool")
+    second["content"] = [{"type": "text", "text": "second"}]
+    source = [
+        first,
+        _result(2, "synthetic_tool", "A"),
+        {"role": "user", "content": "间奏"},
+        second,
+        _result(5, "synthetic_tool", "B"),
+    ]
+    result = drop_invalid_history_tool_blocks(source)
+    assert sum(bool(message.get("tool_calls")) for message in result) == 2
+    assert [message["content"] for message in result if message["role"] == "tool"] == ["A", "B"]
+
+    front = _front_with_provider(_GeminiProvider())
+    out = front._ensure_tool_call_pairing("synthetic", source)
+    assert out == source
+    assert not any(message.get("kind") == "historical_tool_result" for message in out)
+
+
+def test_gemini_drop_incomplete_block_deletes_tools_keeps_assistant_text():
+    call = _call(1, "real-a", "real-b")
+    call["content"] = [{"type": "text", "text": "留我"}]
+    source = [call, _result(2, "real-a", "synthetic partial"), *_users(1, start=600)]
+    result = drop_invalid_history_tool_blocks(source)
+    assert not any(message.get("tool_calls") or message["role"] == "tool" for message in result)
+    assert result[0]["role"] == "assistant"
+    assert result[0]["content"] == [{"type": "text", "text": "留我"}]
+    assert "synthetic partial" not in str(result)
+    assert result[1]["role"] == "user"
+
+
+def test_gemini_request_exit_deletes_bad_block_without_text_conversion():
+    front = _front_with_provider(_GeminiProvider())
+    source = [_result(text="synthetic orphan fact"), _call(1, "real-x")]
+    contexts = front._ensure_tool_call_pairing("synthetic", source)
+    req = SimpleNamespace(contexts=[], prompt="p", system_prompt="s")
+    front._update_request(req, contexts, "", "bot", chat_id="synthetic")
+    assert req.contexts == []
+    assert "synthetic orphan fact" not in str(req.contexts)
+
+
+def test_openai_path_still_uses_text_repair_boundary():
+    front = _front_with_provider(_OpenAIProvider())
+    source = [_result(text="synthetic orphan fact")]
+    req = SimpleNamespace(contexts=[], prompt="p", system_prompt="s")
+    front._update_request(req, source, "", "bot", chat_id="synthetic")
+    assert req.contexts[0]["role"] == "user"
+    assert "synthetic orphan fact" in req.contexts[0]["content"]

@@ -17,7 +17,7 @@ def test_astrbot_history_fallback_limits_to_latest_seven_text_messages():
     assert [msg["content"] for msg in messages] == [f"消息{i}" for i in range(3, 10)]
 
 
-def test_astrbot_history_fallback_keeps_tools_and_tool_calls():
+def test_astrbot_history_fallback_drops_tool_calls_and_tool_results():
     front_desk = _front_desk()
     history = [
         {"role": "user", "content": "保留1"},
@@ -27,22 +27,24 @@ def test_astrbot_history_fallback_keeps_tools_and_tool_calls():
             "tool_calls": [{"id": "1", "type": "function", "function": {"name": "search", "arguments": "{}"}}],
         },
         {"role": "tool", "content": "工具结果", "tool_call_id": "1"},
+        {
+            "role": "assistant",
+            "content": [{"type": "text", "text": "工具前的文本"}],
+            "tool_calls": [{"id": "2", "type": "function", "function": {"name": "search", "arguments": "{}"}}],
+        },
+        {"role": "tool", "content": "工具结果2", "tool_call_id": "2"},
         {"role": "assistant", "content": [{"type": "text", "text": "保留2"}]},
     ]
 
     messages = front_desk._convert_astrbot_history_to_angelheart_format(history, 19)
 
-    assert messages[0]["role"] == "user"
+    assert [msg["role"] for msg in messages] == ["user", "assistant", "assistant"]
     assert messages[0]["content"] == "保留1"
-    assert messages[1]["role"] == "assistant"
-    assert messages[1]["content"] == [{"type": "think", "think": "先想"}]
-    assert messages[1]["tool_calls"] == [{"id": "1", "type": "function", "function": {"name": "search", "arguments": "{}"}}]
-    assert messages[1]["is_structured_toolcall"] is True
-    assert messages[2]["role"] == "tool"
-    assert messages[2]["content"] == "工具结果"
-    assert messages[2]["tool_call_id"] == "1"
-    assert messages[3]["role"] == "assistant"
-    assert messages[3]["content"] == [{"type": "text", "text": "保留2"}]
+    # 带 tool_calls 的 assistant 只留自己的可见文本，think-only 的直接跳过
+    assert messages[1]["content"] == [{"type": "text", "text": "工具前的文本"}]
+    assert messages[2]["content"] == [{"type": "text", "text": "保留2"}]
+    assert all("tool_calls" not in msg for msg in messages)
+    assert all(msg["role"] != "tool" for msg in messages)
 
 
 def test_astrbot_history_fallback_extracts_openai_content_parts():
@@ -62,12 +64,9 @@ def test_astrbot_history_fallback_extracts_openai_content_parts():
 
     messages = front_desk._convert_astrbot_history_to_angelheart_format(history, 19)
 
+    assert len(messages) == 1
+    assert messages[0]["role"] == "user"
     assert messages[0]["content"] == "正文 补充"
-    assert messages[1]["role"] == "assistant"
-    assert messages[1]["content"] == []
-    assert messages[1]["tool_calls"] == [{"id": "1"}]
-    assert messages[2]["role"] == "tool"
-    assert messages[2]["content"] == "工具结果"
 
 
 def test_astrbot_history_fallback_stops_at_10k_text_tokens():

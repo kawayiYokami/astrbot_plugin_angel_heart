@@ -47,6 +47,7 @@ from ..core.utils.message_hits import (
     parse_space_phrases,
 )
 from ..core.utils.message_utils import (
+    drop_invalid_history_tool_blocks,
     message_dedup_key,
     normalize_history_tool_pairs,
     retain_complete_history_blocks,
@@ -1540,42 +1541,34 @@ class FrontDesk:
 
         if role == "assistant":
             content = record.get("content", "")
-            tool_calls = record.get("tool_calls")
-            if content is None and not tool_calls:
-                return None
-
+            # 倒灌不带工具消息：assistant 的 tool_calls 去掉，只留可见文本；
+            # 没有文本就整条跳过（工具结果在下面的 tool 分支一律丢弃）。
             normalized_content = serialize_content_parts(content)
-            if isinstance(normalized_content, list) and not normalized_content:
-                normalized_content = []
-            elif normalized_content is None:
-                normalized_content = [] if tool_calls else ""
-
-            converted = {
+            if isinstance(normalized_content, list):
+                has_text = any(
+                    isinstance(part, dict)
+                    and part.get("type") == "text"
+                    and str(part.get("text") or "").strip()
+                    for part in normalized_content
+                )
+            else:
+                has_text = bool(
+                    isinstance(normalized_content, str)
+                    and normalized_content.strip()
+                )
+            if not has_text:
+                return None
+            return {
                 "role": "assistant",
                 "content": normalized_content,
                 "sender_id": "assistant",
                 "sender_name": "assistant",
                 "source": "astrbot_conversation",
             }
-            if tool_calls:
-                converted["tool_calls"] = serialize_content_parts(tool_calls)
-                converted["is_structured_toolcall"] = True
-            return converted
 
         if role == "tool":
-            content = record.get("content", "")
-            normalized_content = serialize_content_parts(content)
-            if normalized_content is None:
-                normalized_content = ""
-            return {
-                "role": "tool",
-                "content": normalized_content,
-                "tool_call_id": record.get("tool_call_id"),
-                "sender_id": "tool",
-                "sender_name": "tool_result",
-                "source": "astrbot_conversation",
-                "is_structured_toolcall": True,
-            }
+            # 倒灌不要工具消息：工具回执一律跳过。
+            return None
 
         return None
 
@@ -2490,14 +2483,34 @@ class FrontDesk:
             return set()
         return {sid for sid in ids[start_idx : end_idx + 1] if sid}
 
+    def _is_gemini_protocol(self, chat_id: str) -> bool:
+        """当前会话主模型是否走 Gemini 原生协议（google-genai 适配器）。"""
+        try:
+            provider = self.astr_context.get_using_provider(chat_id)
+        except Exception:
+            return False
+        if provider is None:
+            return False
+        provider_config = getattr(provider, "provider_config", None) or {}
+        return provider_config.get("type") == "googlegenai_chat_completion"
+
     def _ensure_tool_call_pairing(
         self, chat_id: str, contexts: List[Dict]
     ) -> List[Dict]:
-        """工具链收口，出请求前保证调用与回执一一配对。"""
+        """工具链收口，出请求前保证调用与回执一一配对。
+
+        Gemini 原生协议不走转纯文本：残缺/重复的历史工具块直接删除，
+        免得 tool 回执变成 role=user 文本后移动当前轮边界，导致签名校验 400。
+        """
         try:
-            normalized = ensure_tool_call_pairing(
-                normalize_history_tool_pairs(contexts)
-            )
+            if self._is_gemini_protocol(chat_id):
+                normalized = ensure_tool_call_pairing(
+                    drop_invalid_history_tool_blocks(contexts)
+                )
+            else:
+                normalized = ensure_tool_call_pairing(
+                    normalize_history_tool_pairs(contexts)
+                )
         except Exception as e:
             logger.error(
                 f"AngelHeart[{chat_id}]: 工具链收口失败，按原样下发: {e}", exc_info=True
@@ -2747,10 +2760,14 @@ class FrontDesk:
         preserve_current_image_urls: bool = False,
         current_image_urls: List[str] | None = None,
         quote_instruction: str | None = None,
+        chat_id: str | None = None,
     ):
         """更新请求对象"""
-        # 完全覆盖原有的 contexts
-        req.contexts = normalize_history_tool_pairs(contexts)
+        # 完全覆盖原有的 contexts；Gemini 协议已在收口处删除坏块，不再转文本。
+        if chat_id and self._is_gemini_protocol(chat_id):
+            req.contexts = contexts
+        else:
+            req.contexts = normalize_history_tool_pairs(contexts)
 
         # 只在当前提示词有效时覆盖 req.prompt；否则保留原始当前轮输入。
         if self._is_valid_final_prompt(final_prompt):
@@ -2915,6 +2932,7 @@ class FrontDesk:
             preserve_current_image_urls=preserve_current_image_urls,
             current_image_urls=current_image_urls,
             quote_instruction=quote_instruction,
+            chat_id=chat_id,
         )
 
         # 6.1 记录本次请求摘要（只进内存环形队列，供 WebUI 排查请求体问题）

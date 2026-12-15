@@ -217,6 +217,31 @@ def _get_tool_call_id(tool_call: Any) -> str:
     return str(call_id) if call_id else ""
 
 
+def _get_tool_call_name(tool_call: Any) -> str:
+    """取工具名；dict 与 Pydantic 对象两种形态都认。"""
+    function = (
+        tool_call.get("function")
+        if isinstance(tool_call, dict)
+        else getattr(tool_call, "function", None)
+    )
+    if isinstance(function, dict):
+        name = function.get("name")
+    else:
+        name = getattr(function, "name", None)
+    return str(name) if name else ""
+
+
+def _call_pairing_key(raw_id: str, name: str, message_index: int, call_index: int) -> str:
+    """真实 id 用 id 当配对键；空 id 或等于工具名的兜底 id 按位置生成键。
+
+    Gemini 原生常常不回 functionCall.id，AstrBot 会用工具名兜底。同名工具
+    调两次就会拿到相同的兜底值，那不是真重复，不能按 id 撞车丢掉。
+    """
+    if raw_id and raw_id != name:
+        return f"id:{raw_id}"
+    return f"anon:{message_index}:{call_index}:{name}"
+
+
 def ensure_tool_call_pairing(contexts: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
     """保证每个 function_call 恰好对应一条 function_call_output。
 
@@ -228,34 +253,35 @@ def ensure_tool_call_pairing(contexts: List[Dict[str, Any]]) -> List[Dict[str, A
 
     这里按出现顺序重排一遍，规则只有三条：
     1. 同一次调用的重复回执、找不到对应调用的孤立回执，一律丢弃；
-    2. 同一次调用重复出现在多条 assistant 消息里，只认第一条；
+    2. 同一个真实调用 id 重复出现在多条 assistant 消息里，只认第一条；
+       空 id 与等于工具名的兜底 id 不算重复；
     3. 调用缺回执时补一条 no reply，保证闭合链完整。
 
     顺序不做任何调整：补出来的回执紧跟在它所属的调用之后，不改变原有
     对话次序，也不影响前缀缓存。
     """
     normalized: List[Dict[str, Any]] = []
-    pending: List[str] = []
+    pending: List[Dict[str, Any]] = []
     answered: set[str] = set()
     seen_calls: set[str] = set()
     dropped_outputs = 0
     dropped_calls = 0
 
     def _flush_pending() -> None:
-        for call_id in pending:
-            if call_id in answered:
+        for entry in pending:
+            if entry["key"] in answered:
                 continue
             normalized.append(
                 {
                     "role": "tool",
-                    "tool_call_id": call_id,
+                    "tool_call_id": entry["raw_id"],
                     "content": TOOL_RESULT_PLACEHOLDER,
                 }
             )
-            answered.add(call_id)
+            answered.add(entry["key"])
         pending.clear()
 
-    for item in contexts:
+    for message_index, item in enumerate(contexts):
         if not isinstance(item, dict):
             normalized.append(item)
             continue
@@ -265,12 +291,17 @@ def ensure_tool_call_pairing(contexts: List[Dict[str, Any]]) -> List[Dict[str, A
         if role == "tool":
             raw_call_id = item.get("tool_call_id")
             call_id = str(raw_call_id) if raw_call_id else ""
-            if not call_id or call_id in answered or call_id not in pending:
+            matched = None
+            if call_id:
+                for entry in pending:
+                    if entry["key"] not in answered and entry["raw_id"] == call_id:
+                        matched = entry
+                        break
+            if matched is None:
                 dropped_outputs += 1
                 continue
             normalized.append(item)
-            answered.add(call_id)
-            pending.remove(call_id)
+            answered.add(matched["key"])
             continue
 
         _flush_pending()
@@ -281,14 +312,16 @@ def ensure_tool_call_pairing(contexts: List[Dict[str, Any]]) -> List[Dict[str, A
 
         kept_calls = []
         message_dropped_calls = 0
-        for tool_call in item["tool_calls"]:
-            call_id = _get_tool_call_id(tool_call)
-            if not call_id or call_id in seen_calls:
+        for call_index, tool_call in enumerate(item["tool_calls"]):
+            raw_id = _get_tool_call_id(tool_call)
+            name = _get_tool_call_name(tool_call)
+            key = _call_pairing_key(raw_id, name, message_index, call_index)
+            if key.startswith("id:") and key in seen_calls:
                 dropped_calls += 1
                 message_dropped_calls += 1
                 continue
-            seen_calls.add(call_id)
-            pending.append(call_id)
+            seen_calls.add(key)
+            pending.append({"key": key, "raw_id": raw_id})
             kept_calls.append(tool_call)
 
         if message_dropped_calls and not kept_calls:

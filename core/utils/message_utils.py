@@ -4,6 +4,7 @@ AngelHeart 插件 - 消息处理相关工具函数
 
 import hashlib
 import json
+from collections import Counter
 from typing import Any
 
 from .xml_formatter import format_message_to_text
@@ -310,6 +311,109 @@ def normalize_history_tool_pairs(messages: list[dict]) -> list[dict]:
         # Counts only: tool arguments/results may contain private data.
         logger.warning("AngelHeart: 已将 %s 条不完整或重复的历史工具记录整理为有效上下文", repaired_count)
     return repaired
+
+
+def _is_real_call_id(call_id: Any, name: Any) -> bool:
+    """空 id 或等于工具名的兜底 id 都不是真实调用标识。"""
+    return isinstance(call_id, str) and bool(call_id) and call_id != name
+
+
+def _history_content_has_text(content: Any) -> bool:
+    """判断历史消息内容里有没有可见文本（只有 think 的不算）。"""
+    if isinstance(content, str):
+        return bool(content.strip())
+    if isinstance(content, list):
+        return any(
+            isinstance(part, dict)
+            and part.get("type") == "text"
+            and str(part.get("text") or "").strip()
+            for part in content
+        )
+    return bool(content)
+
+
+def drop_invalid_history_tool_blocks(messages: list[dict]) -> list[dict]:
+    """Gemini 协议用：不完整或重复的历史工具块直接删除，不转纯文本。
+
+    合法闭合块（含思考与多模态载荷）原样通过。调用 id 为空或等于工具名的
+    视为「无 id」，按出现顺序配对，不算重复；只有真实 id 撞车或配对缺失时
+    才判整块无效。被删块只保留 assistant 原本的文本内容，不伪造回执。
+    """
+    kept: list[dict] = []
+    seen_real_ids: set[str] = set()
+    dropped = 0
+    for block in history_message_blocks(messages):
+        head = block[0]
+        calls = head.get("tool_calls") if head.get("role") == "assistant" else None
+        if not calls:
+            for message in block:
+                if message.get("role") == "tool":
+                    dropped += 1
+                    continue
+                kept.append(message)
+            continue
+
+        call_records = serialize_content_parts(calls)
+        records = call_records if isinstance(call_records, list) else []
+        names: list[str] = []
+        raw_ids: list[Any] = []
+        call_fields_ok = isinstance(call_records, list) and bool(records)
+        for record in records:
+            if not call_fields_ok:
+                break
+            function = record.get("function") if isinstance(record, dict) else None
+            name = function.get("name") if isinstance(function, dict) else None
+            arguments = function.get("arguments") if isinstance(function, dict) else None
+            if not (
+                isinstance(name, str)
+                and bool(name)
+                and isinstance(arguments, str)
+            ):
+                call_fields_ok = False
+                break
+            names.append(name)
+            raw_ids.append(record.get("id"))
+        call_fields_ok = call_fields_ok and len(names) == len(records)
+
+        result_ids = [message.get("tool_call_id") for message in block[1:]]
+        valid = (
+            call_fields_ok
+            and all(isinstance(raw_id, str) or raw_id is None for raw_id in raw_ids)
+            and all(isinstance(result_id, str) and result_id for result_id in result_ids)
+            and len(result_ids) == len(records)
+            and Counter(result_ids) == Counter(raw_ids)
+        )
+        real_ids: set[str] = set()
+        if valid:
+            for raw_id, name in zip(raw_ids, names):
+                if _is_real_call_id(raw_id, name):
+                    if raw_id in seen_real_ids:
+                        valid = False
+                        break
+                    real_ids.add(raw_id)
+
+        if valid:
+            seen_real_ids.update(real_ids)
+            kept.extend(block)
+            continue
+
+        # 坏块：调用与整串工具回执一起删，只留 assistant 原本的文本。
+        stripped = {
+            key: value
+            for key, value in head.items()
+            if key not in ("tool_calls", "is_structured_toolcall")
+        }
+        dropped += len(block)
+        if _history_content_has_text(stripped.get("content")):
+            kept.append(stripped)
+
+    if dropped:
+        # Counts only: tool arguments/results may contain private data.
+        logger.warning(
+            "AngelHeart: 已删除 %s 条不完整或重复的历史工具记录（Gemini 协议）",
+            dropped,
+        )
+    return kept
 
 
 def _is_checkpoint_context_item(item: Any) -> bool:
