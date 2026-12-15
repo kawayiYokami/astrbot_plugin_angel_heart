@@ -1,5 +1,17 @@
 # Changelog
 
+## 2.6.7 - 2026-12-16
+
+Gemini 原生协议下，历史工具链出问题不再改写成文本；从官方会话历史倒灌也不再带入工具消息。
+
+### Fixed
+
+- **Gemini 协议下残缺或重复的历史工具链直接删除**（#120）：以前不完整或重复的调用链会被改写成 `role=user` 的纯文本。这条文本会把 Gemini 的「当前轮」起点往前挪，让更早的历史 `functionCall` 被算进当前轮，缺少 `thoughtSignature` 直接 400。现在 `googlegenai_chat_completion` 下改为整块删除：`tool_calls` 与对应的工具回执一起删，只保留 assistant 原本可见的文本；非 Gemini 协议维持原样。
+- **空 id 与工具名兜底 id 不再算重复调用**：部分中转或旧模型不回 `functionCall.id`，AstrBot 会用工具名兜底，同名工具调两次就会撞 id。现在配对校验把空 id 以及等于工具名的 id 当作「无 id」，按出现顺序配对；只有真正的调用 id 重复才丢弃。
+- **从 AstrBot 官方会话历史补种不再带工具消息**：`role=tool` 一律跳过，带 `tool_calls` 的 assistant 只留可见文本，没有文本就整条跳过。
+
+`core/utils/message_utils.py`、`core/message_processor.py`、`roles/front_desk.py`。
+
 ## 2.6.5 - 2026-12-10
 
 看图工具判断「要不要把图片本体交出去」时，改按本次请求选中的模型，而不是会话默认模型。
