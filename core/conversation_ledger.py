@@ -427,7 +427,17 @@ class ConversationLedger:
         # 1. 同一把会话锁内写完整批，读者要么全见要么全不见
         ledger = self._get_or_create_ledger(chat_id)
         with self._get_chat_lock(chat_id):
-            for message in messages:
+            for raw_message in messages:
+                # 不原地改写调用方传入的对象；助理消息入库前清洗仿写开头
+                message = dict(raw_message)
+                if message.get("role") == "assistant":
+                    original_content = message.get("content")
+                    sanitized_content = utils.sanitize_assistant_content(
+                        original_content
+                    )
+                    if sanitized_content is not original_content:
+                        message["content"] = sanitized_content
+
                 # is_processed 已退役，写入时清理旧字段
                 message.pop("is_processed", None)
                 if "chat_id" not in message:

@@ -122,6 +122,13 @@ class FrontDesk:
         "不要写不存在的编号。\n"
         "</引用说明>"
     )
+    # 格式说明：只禁止复述上下文标记，引用前缀仍按 QUOTE_INSTRUCTION 说明
+    FORMAT_INSTRUCTION = (
+        "<格式说明>\n"
+        "对话里的时间戳、发言人抬头和消息 ID 都是上下文标记，不是你的回复内容。\n"
+        "回答时只写你要说的话，不要复述或模仿这些标记；需要引用时按引用说明写 [#编号]。\n"
+        "</格式说明>"
+    )
     QUOTE_SUPPORTED_PLATFORM = "aiocqhttp"
 
     # OneBot 群成员角色 → 展示标签
@@ -2801,6 +2808,7 @@ class FrontDesk:
         system_parts = [original_system_prompt] if original_system_prompt else []
         if scene_prompt:
             system_parts.append(scene_prompt.format(alias=alias))
+        system_parts.append(self.FORMAT_INSTRUCTION)
         if quote_instruction:
             system_parts.append(quote_instruction)
         req.system_prompt = "\n\n".join(system_parts)

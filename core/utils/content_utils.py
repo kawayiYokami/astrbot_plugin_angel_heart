@@ -9,6 +9,44 @@ from mdit_plain.renderer import RendererPlain
 # 创建一个全局的 MarkdownIt 实例用于 strip_markdown 函数，以提高性能
 _md_strip_instance = MarkdownIt(renderer_cls=RendererPlain)
 
+# 用户消息渲染时可能被模型抄进回复的开头：
+# ``(2026-12-19 00:47): [本消息 ID: -1911069598]``
+_IMITATED_TIME_ID_HEADER_RE = re.compile(
+    r"^\s*\(\d{4}-\d{2}-\d{2} \d{2}:\d{2}\)\s*[:：]\s*"
+    r"\[本消息 ID:\s*[^\]\n]{1,64}\]\s*"
+)
+
+
+def strip_imitated_message_header(text: str) -> str:
+    """剥掉助理正文开头模仿用户消息的时间戳与消息 ID 组合。"""
+    if not isinstance(text, str) or not text:
+        return text
+    match = _IMITATED_TIME_ID_HEADER_RE.match(text)
+    if not match:
+        return text
+    return text[match.end() :].lstrip()
+
+
+def sanitize_assistant_content(content):
+    """只清洗 assistant 的文本片段，保留 think / tool_calls / 多模态结构。"""
+    if isinstance(content, str):
+        return strip_imitated_message_header(content)
+    if not isinstance(content, list):
+        return content
+
+    sanitized = []
+    changed = False
+    for item in content:
+        if isinstance(item, dict) and item.get("type") == "text":
+            text = item.get("text")
+            if isinstance(text, str):
+                cleaned = strip_imitated_message_header(text)
+                if cleaned != text:
+                    item = {**item, "text": cleaned}
+                    changed = True
+        sanitized.append(item)
+    return sanitized if changed else content
+
 
 def convert_content_to_string(content) -> str:
     """
@@ -120,6 +158,7 @@ def clean_text_for_send(
     """
     if not text:
         return text
+    text = strip_imitated_message_header(text)
     if markdown:
         cleaned_text = strip_markdown(text)
         if cleaned_text and cleaned_text.strip():

@@ -243,7 +243,8 @@ def test_history_output_boundary_repairs_orphan_without_mutating_source_or_promp
     assert "synthetic historical fact" in req.contexts[0]["content"]
     assert source[0]["role"] == "tool"
     assert req.prompt == "synthetic current prompt"
-    assert req.system_prompt == "synthetic persona"
+    assert req.system_prompt.startswith("synthetic persona")
+    assert FrontDesk.FORMAT_INSTRUCTION in req.system_prompt
 
 
 def test_valid_chain_reasoning_and_tool_result_are_unchanged():

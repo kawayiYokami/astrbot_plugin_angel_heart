@@ -8,6 +8,8 @@ from .time_utils import get_latest_message_time, format_relative_time, get_beiji
 from .content_utils import (
     clean_text_for_send,
     convert_content_to_string,
+    sanitize_assistant_content,
+    strip_imitated_message_header,
     strip_markdown,
     strip_period_before_newline,
 )
@@ -39,6 +41,8 @@ __all__ = [
 
     # 内容处理相关
     'convert_content_to_string',
+    'sanitize_assistant_content',
+    'strip_imitated_message_header',
     'strip_markdown',
     'strip_period_before_newline',
     'clean_text_for_send',
