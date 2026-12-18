@@ -78,8 +78,8 @@ def _scenario(chat_type="GroupMessage", conversation_persona_id=None, resolver=N
     )
     fd = FrontDesk(config, angel)
     fd._ensure_minimum_context = AsyncMock()
-    fd.filter_images_for_provider = lambda _chat_id, contexts: contexts
-    fd._should_preserve_current_image_urls = lambda _: False
+    fd.filter_images_for_provider = lambda _chat_id, contexts, **_kwargs: contexts
+    fd._should_preserve_current_image_urls = lambda _chat_id, **_kwargs: False
     fd._get_decision_context_for_rewrite = lambda *_: (
         [{
             "role": "user", "content": "今天怎么样", "sender_name": "同学",
